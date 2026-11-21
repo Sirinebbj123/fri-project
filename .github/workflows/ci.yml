@@ -20,10 +20,11 @@ jobs:
       # chromadb sert aux tests de l'index (faux modèle d'embeddings, sans téléchargement).
       # fastapi et httpx servent aux tests de l'API (TestClient, faux LLM, retriever de démo).
       # streamlit sert aux tests de l'interface (AppTest avec une fausse API, sans navigateur).
+      # uvicorn sert au test de la démonstration (scripts/demo.py --check lance l'API et l'interface).
       - name: Installer
         run: |
           pip install pydantic python-dotenv rank-bm25 pytest ruff requests pymupdf pdfplumber \
-            langgraph langchain-core "mcp>=1.2,<2" chromadb fastapi httpx streamlit
+            langgraph langchain-core "mcp>=1.2,<2" chromadb fastapi httpx streamlit uvicorn
           pip install -e . --no-deps
       - name: Lint
         run: ruff check .
