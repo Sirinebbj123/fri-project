@@ -79,8 +79,9 @@ def _standalone(text: str, start: int, end: int) -> bool:
     )
 
 
-def _rows_containing(block: Sequence[Row], needle: str) -> list[Row]:
-    """Lignes d'un bloc de lecture qui contiennent `needle` (une phrase peut couvrir 2 lignes)."""
+def _rows_containing(block: Sequence[Row], needle: str) -> set[int]:
+    """Positions des lignes d'un bloc de lecture qui contiennent `needle` (une phrase peut
+    couvrir 2 lignes)."""
     texts = [normalize(row_text(row)) for row in block]
     joined = " ".join(texts)
     spans: list[tuple[int, int]] = []
@@ -96,22 +97,39 @@ def _rows_containing(block: Sequence[Row], needle: str) -> list[Row]:
         if _standalone(joined, start, end):
             hit.update(i for i, (a, b) in enumerate(spans) if a < end and b > start)
         start = joined.find(needle, start + 1)
-    return [block[i] for i in sorted(hit)]
+    return hit
 
 
-def highlight_rects(words: Iterable[WordBox], text: str | None) -> list[Rect4]:
+def needles(highlight: str | Sequence[str] | None) -> tuple[str, ...]:
+    """Les textes à surligner, normalisés : sans doublon ni texte vide, dans un ordre fixe.
+
+    Un chiffre ou plusieurs (« 7,207 » et « 32,765 » pour une marge) : l'ordre demandé n'a pas
+    d'importance, ce qui permet de partager le cache.
+    """
+    if highlight is None:
+        return ()
+    items = [highlight] if isinstance(highlight, str) else list(highlight)
+    return tuple(sorted({found for found in map(normalize, items) if found}))
+
+
+def highlight_rects(words: Iterable[WordBox], text: str | Sequence[str] | None) -> list[Rect4]:
     """Rectangles `(x0, y0, x1, y1)` des lignes de la page qui contiennent `text`.
 
-    La comparaison ignore la casse et les espaces en trop ; `text` doit être un mot ou une
+    `text` : un texte, ou plusieurs (une ligne qui en contient deux n'est comptée qu'une fois).
+    La comparaison ignore la casse et les espaces en trop ; chaque texte doit être un mot ou une
     suite de mots entiers (« 32,765 » n'est pas cherché dans « 132,765 »).
     """
-    needle = normalize(text or "")
-    if not needle:
+    wanted = needles(text)
+    if not wanted:
         return []
     rows, ref_height = group_rows(words)
     rects: list[Rect4] = []
     for block in order_blocks(rows, ref_height):
-        for row in _rows_containing(block, needle):
+        hit: set[int] = set()
+        for needle in wanted:
+            hit |= _rows_containing(block, needle)
+        for index in sorted(hit):
+            row = block[index]
             rects.append(
                 (
                     min(w[0] for w in row),
@@ -139,10 +157,13 @@ def _import_pymupdf() -> Any:
     return pymupdf
 
 
-def render_page(path: Path, page_number: int, highlight: str | None = None) -> bytes:
+def render_page(
+    path: Path, page_number: int, highlight: str | Sequence[str] | None = None
+) -> bytes:
     """PNG de la page `page_number` (1 = première page) du PDF `path`.
 
-    Les lignes qui contiennent `highlight` sont recouvertes d'un aplat ambre translucide.
+    Les lignes qui contiennent `highlight` (un texte ou plusieurs) sont recouvertes d'un
+    aplat ambre translucide.
     Lève `PageNotFoundError` si la page n'existe pas.
     """
     pymupdf = _import_pymupdf()
@@ -170,15 +191,19 @@ def render_page(path: Path, page_number: int, highlight: str | None = None) -> b
 
 
 @lru_cache(maxsize=CACHE_SIZE)
-def _render_cached(path: str, mtime_ns: int, size: int, page_number: int, needle: str) -> bytes:
+def _render_cached(
+    path: str, mtime_ns: int, size: int, page_number: int, wanted: tuple[str, ...]
+) -> bytes:
     """`mtime_ns` et `size` font partie de la clé : un PDF remplacé n'est pas servi périmé."""
-    return render_page(Path(path), page_number, needle)
+    return render_page(Path(path), page_number, wanted)
 
 
-def render_page_cached(path: Path, page_number: int, highlight: str | None = None) -> bytes:
+def render_page_cached(
+    path: Path, page_number: int, highlight: str | Sequence[str] | None = None
+) -> bytes:
     """Comme `render_page`, avec un cache LRU des pages déjà rendues."""
     stat = Path(path).stat()
-    key = (str(path), stat.st_mtime_ns, stat.st_size, page_number, normalize(highlight or ""))
+    key = (str(path), stat.st_mtime_ns, stat.st_size, page_number, needles(highlight))
     return _render_cached(*key)
 
 

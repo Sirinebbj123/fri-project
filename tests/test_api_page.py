@@ -171,6 +171,28 @@ def test_text_that_is_not_on_the_page_leaves_it_untouched(report):
         assert pdf_pages.render_page(report, 1, text) == plain
 
 
+def test_several_texts_highlight_each_of_their_rows(report):
+    """Une marge se lit sur deux lignes (résultat d'exploitation et chiffre d'affaires)."""
+    png = pdf_pages.render_page(report, 1, ["32,765", "16,682"])
+    assert band_fraction(png, row_rect(report, 1, NET_SALES)) > 0.6
+    assert band_fraction(png, row_rect(report, 1, COST_OF_SALES)) > 0.6
+    assert band_fraction(png, row_rect(report, 1, TOTAL_ASSETS)) == 0
+
+
+def test_a_row_that_holds_two_of_the_texts_is_highlighted_once(report):
+    """« net sales » et « 32,765 » sont sur la même ligne : une seule couche d'ambre."""
+    both = pdf_pages.render_page(report, 1, ["net sales", "32,765"])
+    assert both == pdf_pages.render_page(report, 1, "net sales")
+
+
+def test_order_duplicates_and_missing_texts_do_not_change_the_image(report):
+    expected = pdf_pages.render_page(report, 1, ["32,765", "16,682"])
+    assert pdf_pages.render_page(report, 1, ["16,682", "", "32,765", " 32,765 "]) == expected
+    one = pdf_pages.render_page(report, 1, "32,765")
+    assert pdf_pages.render_page(report, 1, ["32,765", "absent de la page"]) == one
+    assert pdf_pages.render_page(report, 1, []) == pdf_pages.render_page(report, 1)
+
+
 def test_matching_ignores_case_and_extra_spaces(report):
     plain = pdf_pages.render_page(report, 1)
     marked = pdf_pages.render_page(report, 1, "net sales")
@@ -292,6 +314,12 @@ def test_rendered_pages_are_cached(report, render_calls):
     assert len(render_calls) == 4
 
 
+def test_the_cache_does_not_depend_on_the_order_of_the_texts(report, render_calls):
+    first = pdf_pages.render_page_cached(report, 1, ["32,765", "16,682"])
+    assert pdf_pages.render_page_cached(report, 1, ("16,682", "  32,765")) == first
+    assert len(render_calls) == 1
+
+
 def test_a_replaced_pdf_is_rendered_again(tmp_path):
     """L'indexeur remplace un rapport sous le même nom : on ne sert pas l'ancienne image."""
     path = make_report(tmp_path / "A_2018_10K.pdf")
@@ -350,6 +378,22 @@ def test_page_highlights_the_requested_text(client, site):
     marked = get_page(client, highlight="32,765").content
     assert band_fraction(plain, zone) == 0
     assert band_fraction(marked, zone) > 0.6
+
+
+def test_page_highlights_every_text_when_the_parameter_is_repeated(client, site):
+    pdf = site / "pdfs" / "3M_2018_10K.pdf"
+    marked = get_page(client, highlight=["32,765", "16,682"]).content
+    assert band_fraction(marked, row_rect(pdf, 1, NET_SALES)) > 0.6
+    assert band_fraction(marked, row_rect(pdf, 1, COST_OF_SALES)) > 0.6
+    assert band_fraction(marked, row_rect(pdf, 1, TOTAL_ASSETS)) == 0
+
+
+def test_page_accepts_a_limited_number_of_texts(client, site):
+    allowed = [str(n) for n in range(main.MAX_HIGHLIGHTS)]
+    assert get_page(client, highlight=allowed).status_code == 200
+    assert get_page(client, highlight=[*allowed, "11"]).status_code == 422
+    assert get_page(client, highlight=["x" * 200]).status_code == 200
+    assert get_page(client, highlight=["32,765", "x" * 201]).status_code == 422
 
 
 def test_page_serves_the_requested_page(client, site):

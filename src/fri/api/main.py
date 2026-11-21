@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 MAX_QUESTION_CHARS = 2000
 MAX_COMPANY_CHARS = 100
 MAX_HIGHLIGHT_CHARS = 200
+MAX_HIGHLIGHTS = 10  # textes surlignés en même temps sur une page
 MIN_YEAR, MAX_YEAR = 1990, 2100
 PAGE_BROWSER_CACHE = "public, max-age=300"  # une page rendue ne change pas tant que le PDF reste
 
@@ -241,11 +242,12 @@ def page_image(
     ],
     page: Annotated[int, Query(ge=1, description="Numéro de page, 1 = première page.")],
     highlight: Annotated[
-        str | None,
+        list[Annotated[str, StringConstraints(max_length=MAX_HIGHLIGHT_CHARS)]] | None,
         Query(
-            max_length=MAX_HIGHLIGHT_CHARS,
+            max_length=MAX_HIGHLIGHTS,
             description="Texte ou chiffre à surligner, ex. 32,765 : les lignes de la page qui le "
-            "contiennent sont surlignées en ambre (casse ignorée).",
+            "contiennent sont surlignées en ambre (casse ignorée). Répétable "
+            "(`highlight=7,207&highlight=32,765`) : une marge se lit sur deux lignes.",
         ),
     ] = None,
 ) -> Response:
