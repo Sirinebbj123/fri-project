@@ -116,7 +116,29 @@ def test_ask_returns_a_cited_answer(client):
     assert body["citations"] == [
         {"company": "3M", "year": 2018, "page": 42, "doc_name": "3M_2018_10K"}
     ]
+    assert body["comparison"] is None  # seule la route « comparaison » en renvoie une
     assert Answer.model_validate(body).question == QUESTION_3M
+
+
+def test_ask_returns_the_values_of_a_comparison(client):
+    """L'interface affiche les deux valeurs et l'écart sans relire le texte de la réponse."""
+    use_llm(
+        '{"company": "3M", "metric": "total revenue"}',
+        '{"value": 31657, "unit": "USD millions", "passage": 1}',
+        '{"value": 32765, "unit": "USD millions", "passage": 1}',
+    )
+    resp = client.post("/ask", json={"question": "Compare 3M total revenue between 2017 and 2018"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["route"] == "comparaison"
+    comparison = body["comparison"]
+    assert (comparison["company"], comparison["metric"]) == ("3M", "total revenue")
+    first, second = comparison["year_a"], comparison["year_b"]
+    assert (first["year"], first["value"], first["unit"]) == (2017, 31657.0, "USD millions")
+    assert (second["year"], second["value"]) == (2018, 32765.0)
+    assert (first["citation"]["page"], second["citation"]["page"]) == (40, 42)
+    assert comparison["delta"] == 1108.0
+    assert comparison["pct_change"] == pytest.approx(3.5, abs=0.05)
 
 
 def test_ask_filters_reach_the_retriever(client):

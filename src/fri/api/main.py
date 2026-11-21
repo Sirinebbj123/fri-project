@@ -28,7 +28,7 @@ from fri.api import pdf_pages
 from fri.api.catalog import Catalog, CompanyInfo, load_catalog
 from fri.ingestion.indexer import MANIFEST, read_manifest
 from fri.mcp_server import tools
-from fri.schemas import Answer
+from fri.schemas import Answer, YearComparison
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,15 @@ class AskRequest(BaseModel):
     @classmethod
     def _blank_company_means_no_filter(cls, value: str | None) -> str | None:
         return value or None
+
+
+class AskResponse(Answer):
+    """`Answer` + les chiffres de la comparaison, que l'interface affiche sans lire le texte."""
+
+    comparison: YearComparison | None = Field(
+        default=None,
+        description="Valeurs des deux années et écart (route « comparaison » seulement).",
+    )
 
 
 class HealthResponse(BaseModel):
@@ -171,13 +180,13 @@ def health() -> HealthResponse:
 
 @app.post(
     "/ask",
-    response_model=Answer,
+    response_model=AskResponse,
     responses={
         503: {"model": ErrorResponse, "description": "Index ou modèle de langage indisponible."},
         500: {"model": ErrorResponse, "description": "Erreur interne de l'agent."},
     },
 )
-def ask(req: AskRequest) -> Answer:
+def ask(req: AskRequest) -> AskResponse:
     """Pose une question à l'agent ; la réponse cite ses sources `[Société, Année, p. X]`."""
     # get_graph() est appelé ici et non via Depends : FastAPI exécute les dépendances avant de
     # valider le corps, donc une requête invalide recevrait un 503 quand l'index manque.
@@ -186,7 +195,7 @@ def ask(req: AskRequest) -> Answer:
         state = graph.invoke(
             {"question": req.question, "company": req.company, "year": req.year, "route": None}
         )
-        return state["answer"]
+        return AskResponse(**state["answer"].model_dump(), comparison=state.get("comparison"))
     except HTTPException:
         raise
     except Exception:
