@@ -51,4 +51,10 @@
 | | Filtres gardés dans un dictionnaire de session, recalés sur les widgets à chaque exécution | Streamlit oublie l'état d'un widget quand on change de page |
 | | Le filtre « type de document » restreint seulement les années proposées | L'API et l'agent filtrent par société et par année, pas par type |
 | | Exemples en français avec le terme anglais du rapport entre parenthèses (« chiffre d'affaires (total revenue) ») | Les rapports sont en anglais : le mot du rapport aide BM25 et les embeddings |
-
+| 2026-11 | Démonstration hors ligne : `python scripts/demo.py` lance la vraie API (`fri.api.demo` : faux LLM, PDF générés, retriever en mémoire) et la vraie interface | Une démonstration de secours pour la présentation, sans clé API ni index ; `--check` la vérifie en une dizaine de secondes et la CI la lance |
+| | Le faux LLM ne remplace que le modèle : le graphe LangGraph, le routeur et `compare_years` tournent pour de vrai ; un test relie ses phrases-repères aux prompts de l'agent | Si l'agent change ses prompts, la démonstration ne se tait pas : le test échoue |
+| | L'interface affiche « Mode démo (LLM simulé) » quand `FRI_DEMO=1` ; chaque PDF généré porte « page générée pour la démonstration » | Ne jamais présenter la démonstration comme le vrai système |
+| | Ports de la démonstration : 8000 et 8501 s'ils sont libres, sinon les suivants (et le script le dit) | Ne dérange pas une API ou une interface déjà lancée ; touche `a` + Entrée pour arrêter / relancer l'API et montrer le message d'erreur |
+| | `GET /page` accepte plusieurs `highlight` ; une page citée plusieurs fois surligne chacun de ses chiffres | Une marge cite deux lignes de la même page (résultat d'exploitation, chiffre d'affaires) : les deux sont à voir |
+| | Une question qui échoue faute d'API compte comme une sonde ratée (barre latérale « hors ligne », filtres grisés mais gardés) | « API en ligne » à côté de « Impossible de joindre l'API » serait absurde ; les filtres ne doivent pas se perdre pendant une panne |
+| | Citations : boutons à leur largeur naturelle (`st.container(horizontal=True)`), jamais coupées dans le texte | Lisibles quelle que soit la largeur de la colonne |

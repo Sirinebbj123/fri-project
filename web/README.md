@@ -19,10 +19,19 @@ API_URL=http://localhost:9000 streamlit run web/app.py        # PowerShell : $en
 
 Sans index, l'interface le dit et donne les commandes pour le construire (`python data/download_financebench.py --companies 15`, puis `python -m fri.ingestion.indexer`). Sans API, elle explique comment la lancer. Aucune erreur n'affiche de trace.
 
+### Démonstration hors ligne
+
+```bash
+python scripts/demo.py            # API + interface, sans clé API ni index (faux LLM, PDF générés)
+python scripts/demo.py --check    # vérifie que tout démarre et répond, puis s'arrête
+```
+
+La barre latérale affiche alors « Mode démo (LLM simulé) » (variable `FRI_DEMO=1`, posée par le script). Le guide [`docs/guide-interface.md`](../docs/guide-interface.md) explique chaque fonctionnalité, avec des captures et la route de l'agent et l'outil MCP qui répondent.
+
 ## Les deux pages
 
 - **Accueil** : la question, les filtres (société, type de document, année, tirés de `GET /companies`), trois exemples (un par route de l'agent : simple, calcul, comparaison), la grille des sociétés indexées et le principe (recherche hybride, agent LangGraph, réponse citée).
-- **Conversation** : l'historique (`st.session_state`), pour chaque réponse la route en pastille, le texte avec ses chiffres surlignés, les citations `[Société, Année, p. X]` en boutons et, pour une comparaison, les deux valeurs et l'écart (`st.metric`). Un clic sur une citation affiche à droite la vraie page du PDF (`GET /page`) avec le chiffre cité surligné, et les infos du document ; « Agrandir » l'ouvre en grand. Des questions de suivi sont proposées sous la dernière réponse.
+- **Conversation** : l'historique (`st.session_state`), pour chaque réponse la route en pastille, le texte avec ses chiffres surlignés, les citations `[Société, Année, p. X]` en boutons et, pour une comparaison, les deux valeurs et l'écart (`st.metric`). Un clic sur une citation affiche à droite la vraie page du PDF (`GET /page`) avec le ou les chiffres cités surlignés (une marge : les deux lignes), et les infos du document ; « Agrandir » l'ouvre en grand. Des questions de suivi sont proposées sous la dernière réponse.
 
 « Nouvelle question » (barre latérale) efface la conversation et garde les filtres.
 
@@ -45,8 +54,10 @@ Le CSS de `ui.py` ne fait que ce que le thème ne sait pas faire : nombres en po
 
 `tests/test_web_logic.py` (fonctions pures), `tests/test_web_api_client.py` (client, pannes) et `tests/test_web_app.py` (l'application entière avec `AppTest` et une fausse API : parcours, filtres, erreurs). Ni API, ni index, ni navigateur.
 
+La démonstration a ses propres tests : `tests/test_api_demo.py` (rapports générés, faux modèle, et chaque exemple ou suggestion de l'interface reçoit une réponse citée dont le chiffre est bien sur la page) et `tests/test_demo_script.py` (le lanceur ; son dernier test lance vraiment `scripts/demo.py --check`).
+
 ## Limites
 
 - Le filtre « Type de document » restreint seulement les années proposées : l'API et l'agent filtrent la recherche par société et par année, pas par type.
-- Le chiffre surligné dans le PDF est celui qui précède la citation dans la réponse (ou la valeur exacte d'une comparaison). Si la page l'écrit autrement (milliards, parenthèses), la page s'affiche sans surlignage.
+- Le chiffre surligné dans le PDF est celui qui précède la citation dans la réponse (ou la valeur exacte d'une comparaison). Si la page l'écrit autrement (milliards, parenthèses), la page s'affiche sans surlignage. Une page citée plusieurs fois (une marge) surligne chacun de ses chiffres.
 - Streamlit ne voit pas toujours les modifications de fichiers sur un dossier synchronisé (OneDrive) : relancer `streamlit run` après une modification du code.
