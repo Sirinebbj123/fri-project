@@ -1,26 +1,39 @@
-"""Interface Streamlit qui appelle l'API FastAPI."""
+"""Interface web de Financial Report Intelligence (Streamlit), branchée sur l'API FastAPI.
 
-import os
+Depuis la racine du dépôt :
+    uvicorn fri.api.main:app --reload    # l'API (dans un autre terminal)
+    streamlit run web/app.py             # l'interface ; API_URL si l'API est ailleurs
 
-import requests
+Deux pages : Accueil (question, filtres, exemples) et Conversation (réponses citées et page du
+rapport). Le thème est dans `.streamlit/config.toml`, le client HTTP dans `api_client.py`.
+"""
+
+import logging
+
+import state
 import streamlit as st
+import ui
+from views import accueil, conversation
 
-API_URL = os.getenv("API_URL", "http://localhost:8000")
+logger = logging.getLogger("fri.web")
 
-st.set_page_config(page_title="Financial Report Intelligence", page_icon="📊")
-st.title("Financial Report Intelligence")
+st.set_page_config(page_title="Financial Report Intelligence", layout="wide")
+ui.inject_css()
+state.init()
 
-with st.sidebar:
-    company = st.text_input("Société (optionnel)")
-    year = st.number_input("Année (optionnel)", min_value=0, max_value=2100, value=0, step=1)
+pages = {
+    "accueil": st.Page(accueil.render, title="Accueil", url_path="accueil", default=True),
+    "conversation": st.Page(conversation.render, title="Conversation", url_path="conversation"),
+}
+st.session_state[state.PAGES] = pages  # pour changer de page depuis le code (st.switch_page)
+current_page = st.navigation(list(pages.values()))
+ui.render_sidebar(pages)
 
-question = st.chat_input("Posez une question sur un rapport financier")
-if question:
-    st.chat_message("user").write(question)
-    payload = {"question": question, "company": company or None, "year": int(year) or None}
-    resp = requests.post(f"{API_URL}/ask", json=payload, timeout=120)
-    data = resp.json()
-    with st.chat_message("assistant"):
-        st.write(data["answer"])
-        for c in data.get("citations", []):
-            st.caption(f"[{c['company']}, {c['year']}, p. {c['page']}]")
+try:
+    current_page.run()
+except Exception:  # dernier filet : aucune erreur ne doit afficher une trace à l'utilisateur
+    logger.exception("Erreur inattendue dans l'interface")
+    st.error(
+        "Une erreur inattendue est survenue. Rechargez la page ; si elle revient, relancez "
+        "l'interface."
+    )

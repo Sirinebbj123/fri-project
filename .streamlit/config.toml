@@ -1,0 +1,63 @@
+# Thème « terminal financier + surligneur » : fond sombre, un seul accent ambre.
+# Streamlit lit ce fichier dans le dossier courant : lancer depuis la racine du dépôt
+# (streamlit run web/app.py).
+
+[theme]
+base = "dark"
+primaryColor = "#F2B441"             # l'ambre : surligneur des chiffres et des citations
+backgroundColor = "#0F1216"
+secondaryBackgroundColor = "#181D23" # panneaux : cartes, barre latérale, champs
+textColor = "#E8EAED"
+borderColor = "#2A313A"
+baseRadius = "4px"
+buttonRadius = "4px"
+showSidebarBorder = true
+font = "IBM Plex Sans, sans-serif"
+codeFont = "IBM Plex Mono, monospace"
+codeFontSize = "0.85rem"
+metricValueFontSize = "2rem"
+metricValueFontWeight = 500
+# Les avertissements (API arrêtée, index absent) reprennent l'ambre au lieu du jaune par défaut.
+yellowColor = "#F2B441"
+yellowBackgroundColor = "rgba(242, 180, 65, 0.10)"
+yellowTextColor = "#F2B441"
+
+# Polices hébergées avec l'application (web/static/fonts, licence SIL OFL) : pas de CDN.
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/fonts/IBMPlexSans-Regular.woff2"
+weight = "400"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/fonts/IBMPlexSans-Medium.woff2"
+weight = "500"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/fonts/IBMPlexSans-SemiBold.woff2"
+weight = "600"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/IBMPlexMono-Regular.woff2"
+weight = "400"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/IBMPlexMono-Medium.woff2"
+weight = "500"
+style = "normal"
+
+[server]
+enableStaticServing = true
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
