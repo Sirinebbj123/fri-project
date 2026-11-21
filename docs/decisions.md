@@ -41,3 +41,14 @@
 | 2026-11 | Client MCP en Python (`fri.mcp_server.client`, SDK `mcp`) en plus de MCP Inspector | Démonstration reproductible en une commande, testée en CI, avec une trace Markdown pour le rapport |
 | | Le client lance le serveur comme Claude Desktop (sous-processus, stdio) et lui transmet l'environnement | Même chemin que les vrais clients ; `INDEX_DIR` et les clés API du terminal sont pris en compte |
 
+| 2026-11 | API : `POST /ask` appelle le graphe LangGraph, construit une seule fois (verrou) ; index, paquet ou clé du LLM absents = 503 qui dit quoi faire, jamais mis en cache | Les requêtes suivantes réessaient : inutile de relancer l'API après `python -m fri.ingestion.indexer` |
+| | `GET /health` répond toujours 200 (`ok` ou `degraded`) | Un index absent ne doit pas faire redémarrer un conteneur en boucle |
+| | `GET /companies` lit `manifest.json`, mis en cache tant que le fichier ne change pas | Un `--update` de l'index est vu sans redémarrer l'API |
+| | `GET /page` ne lit que les documents du manifeste ; `doc_name` n'est jamais utilisé comme chemin | Pas de traversée de dossier (`../`) |
+| | Surlignage = lignes de l'indexeur (`group_rows`), un seul aplat ambre translucide ; « 32,765 » n'est pas cherché dans « 132,765 » | La ligne surlignée est celle qui a été indexée et citée ; un nombre n'en marque pas un autre |
+| | `POST /ask` renvoie aussi `comparison` (valeurs et écart) | L'interface affiche les valeurs avec `st.metric` sans relire le texte de la réponse |
+| | Interface : thème dans `.streamlit/config.toml`, polices IBM Plex hébergées (`web/static/fonts`, licence OFL), CSS limité à ce que le thème ne sait pas faire | Pas de CDN pendant une démonstration ; un seul accent ambre |
+| | Filtres gardés dans un dictionnaire de session, recalés sur les widgets à chaque exécution | Streamlit oublie l'état d'un widget quand on change de page |
+| | Le filtre « type de document » restreint seulement les années proposées | L'API et l'agent filtrent par société et par année, pas par type |
+| | Exemples en français avec le terme anglais du rapport entre parenthèses (« chiffre d'affaires (total revenue) ») | Les rapports sont en anglais : le mot du rapport aide BM25 et les embeddings |
+
