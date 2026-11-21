@@ -24,6 +24,7 @@ numpy>=1.26
 
 # --- Rôle 4 : API & web ---
 fastapi>=0.115
+httpx>=0.27              # requis par le TestClient de FastAPI (tests/test_api.py)
 uvicorn[standard]>=0.30
 streamlit>=1.38
 requests>=2.32
