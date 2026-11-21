@@ -1,30 +1,188 @@
-"""API FastAPI.
+"""API FastAPI : `POST /ask` interroge l'agent LangGraph, `GET /health` décrit l'index.
 
 Usage : uvicorn fri.api.main:app --reload
+
+Le graphe de l'agent est construit une seule fois, à la première question : il charge alors
+l'index (BM25 + ChromaDB) et le modèle de chat du .env. Si l'un des deux manque, l'API répond
+503 avec la marche à suivre. Rien n'est mis en cache dans ce cas : la requête suivante réessaie,
+donc inutile de relancer l'API après avoir construit l'index.
 """
 
 from __future__ import annotations
 
-from fastapi import FastAPI
-from pydantic import BaseModel
+import logging
+import threading
+from typing import Annotated, Any, Literal
 
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+
+from fri import __version__, config
+from fri.agent.graph import build_graph
+from fri.ingestion.indexer import MANIFEST, read_manifest
+from fri.mcp_server import tools
 from fri.schemas import Answer
 
-app = FastAPI(title="Financial Report Intelligence")
+logger = logging.getLogger(__name__)
+
+MAX_QUESTION_CHARS = 2000
+MAX_COMPANY_CHARS = 100
+MIN_YEAR, MAX_YEAR = 1990, 2100
+
+app = FastAPI(
+    title="Financial Report Intelligence",
+    version=__version__,
+    description="Questions sur les rapports annuels (10-K, 10-Q), avec réponses citées "
+    "[Société, Année, p. X].",
+)
+
+Question = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_CHARS)
+]
+Company = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_COMPANY_CHARS)]
 
 
 class AskRequest(BaseModel):
-    question: str
-    company: str | None = None
-    year: int | None = None
+    question: Question = Field(
+        description=f"Question en langage naturel (1 à {MAX_QUESTION_CHARS} caractères)."
+    )
+    company: Company | None = Field(default=None, description="Filtre société, ex. « 3M ».")
+    year: int | None = Field(
+        default=None,
+        ge=MIN_YEAR,
+        le=MAX_YEAR,
+        description=f"Filtre année du rapport ({MIN_YEAR}-{MAX_YEAR}), ex. 2018.",
+    )
+
+    @field_validator("company")
+    @classmethod
+    def _blank_company_means_no_filter(cls, value: str | None) -> str | None:
+        return value or None
 
 
-@app.get("/health")
-def health() -> dict:
-    return {"status": "ok"}
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"] = Field(
+        description="« degraded » : l'API répond, mais /ask renverra 503 (index inutilisable)."
+    )
+    version: str
+    index_loaded: bool = Field(description="manifest.json présent et lisible.")
+    documents: int | None = Field(default=None, description="Rapports indexés (manifest.json).")
+    chunks: int | None = Field(default=None, description="Passages indexés (manifest.json).")
+    detail: str | None = Field(default=None, description="Pourquoi l'index n'est pas utilisable.")
 
 
-@app.post("/ask", response_model=Answer)
+class ErrorResponse(BaseModel):
+    detail: str
+
+
+_graph: Any | None = None
+_graph_lock = threading.Lock()
+
+
+def _unavailable(detail: str) -> HTTPException:
+    return HTTPException(status_code=503, detail=detail)
+
+
+def _index_problem(exc: Exception) -> str:
+    """Pourquoi l'index n'est pas utilisable, sans chemin local ni trace."""
+    if not (config.settings.index_dir / MANIFEST).is_file():
+        return (
+            "Index introuvable : construis-le avec `python -m fri.ingestion.indexer`, "
+            "puis réessaie."
+        )
+    return f"Index inutilisable : {exc}"
+
+
+def _check_index() -> None:
+    """Charge le retriever (le vrai index, ou celui posé par `tools.set_retriever`)."""
+    try:
+        tools.get_retriever()
+    except Exception as exc:  # manifeste absent ou d'une autre version, modèle introuvable...
+        logger.warning("Index indisponible : %s", exc)
+        raise _unavailable(_index_problem(exc)) from exc
+
+
+def _load_llm() -> Any:
+    """Crée le modèle de chat du .env, ou lève un 503 qui dit quoi installer ou renseigner."""
+    from fri.agent.llm import get_chat_model  # importé ici : les tests peuvent le remplacer
+
+    try:
+        return get_chat_model()
+    except ImportError as exc:  # paquet du fournisseur absent
+        logger.warning("Paquet du fournisseur LLM manquant : %s", exc)
+        raise _unavailable(f"Modèle de langage indisponible : {exc}") from exc
+    except Exception as exc:  # clé API absente, LLM_PROVIDER inconnu...
+        logger.warning("Modèle de langage non configuré : %s", exc)
+        reason = str(exc).strip().rstrip(".")  # les SDK terminent déjà leur message par un point
+        raise _unavailable(
+            f"Modèle de langage non configuré (LLM_PROVIDER={config.settings.llm_provider}) : "
+            f"{reason}. Vérifie le .env (clé API, LLM_MODEL)."
+        ) from exc
+
+
+def get_graph() -> Any:
+    """Graphe LangGraph de l'agent, construit une seule fois (index et modèle chargés avec lui).
+
+    Un 503 n'est jamais mis en cache : la requête suivante réessaie, donc l'API repart seule
+    dès que l'index est construit ou la clé API renseignée.
+    """
+    global _graph
+    if _graph is None:
+        with _graph_lock:  # deux premières requêtes simultanées ne chargent pas l'index deux fois
+            if _graph is None:
+                _check_index()
+                _graph = build_graph(llm=_load_llm())
+                logger.info("Agent prêt : index et modèle de langage chargés.")
+    return _graph
+
+
+def set_graph(graph: Any | None) -> None:
+    """Remplace le graphe (tests) ; None = le reconstruire à la prochaine question."""
+    global _graph
+    _graph = graph
+
+
+@app.get("/health", response_model=HealthResponse)
+def health() -> HealthResponse:
+    """État de l'API et de l'index. Toujours 200 : « degraded » signale un index inutilisable."""
+    try:
+        manifest = read_manifest(config.settings.index_dir)
+    except Exception as exc:  # absent, d'une autre version, JSON illisible...
+        return HealthResponse(
+            status="degraded", version=__version__, index_loaded=False, detail=_index_problem(exc)
+        )
+    return HealthResponse(
+        status="ok",
+        version=__version__,
+        index_loaded=True,
+        documents=manifest.get("n_documents"),
+        chunks=manifest.get("n_chunks"),
+    )
+
+
+@app.post(
+    "/ask",
+    response_model=Answer,
+    responses={
+        503: {"model": ErrorResponse, "description": "Index ou modèle de langage indisponible."},
+        500: {"model": ErrorResponse, "description": "Erreur interne de l'agent."},
+    },
+)
 def ask(req: AskRequest) -> Answer:
-    # TODO(Rôle 4) : appeler fri.agent.graph.ask(req.question)
-    return Answer(question=req.question, answer="(réponse factice)", citations=[])
+    """Pose une question à l'agent ; la réponse cite ses sources `[Société, Année, p. X]`."""
+    # get_graph() est appelé ici et non via Depends : FastAPI exécute les dépendances avant de
+    # valider le corps, donc une requête invalide recevrait un 503 quand l'index manque.
+    try:
+        graph = get_graph()
+        state = graph.invoke(
+            {"question": req.question, "company": req.company, "year": req.year, "route": None}
+        )
+        return state["answer"]
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("L'agent a échoué")
+        raise HTTPException(
+            status_code=500,
+            detail="Erreur interne pendant la génération de la réponse (voir les logs de l'API).",
+        ) from None
