@@ -1,8 +1,52 @@
 # web/ (Rôle 4)
 
-Interface de chat Streamlit : question, filtres société / année, sources avec lien vers la page du PDF, vue comparaison.
+Interface Streamlit de Financial Report Intelligence. Thème « terminal financier + surligneur » : fond sombre, un seul accent ambre (`#F2B441`) utilisé comme un surligneur sur les chiffres et les citations, IBM Plex Sans pour le texte et IBM Plex Mono pour les nombres.
+
+## Lancer
+
+Depuis la **racine du dépôt** (Streamlit y lit `.streamlit/config.toml`, qui contient le thème et les polices) :
 
 ```bash
-uvicorn fri.api.main:app --reload   # dans un terminal
-streamlit run web/app.py            # dans un autre
+uvicorn fri.api.main:app --reload     # l'API, dans un terminal
+streamlit run web/app.py              # l'interface, dans un autre
 ```
+
+`API_URL` donne l'adresse de l'API (par défaut `http://localhost:8000`) :
+
+```bash
+API_URL=http://localhost:9000 streamlit run web/app.py        # PowerShell : $env:API_URL = "..."
+```
+
+Sans index, l'interface le dit et donne les commandes pour le construire (`python data/download_financebench.py --companies 15`, puis `python -m fri.ingestion.indexer`). Sans API, elle explique comment la lancer. Aucune erreur n'affiche de trace.
+
+## Les deux pages
+
+- **Accueil** : la question, les filtres (société, type de document, année, tirés de `GET /companies`), trois exemples (un par route de l'agent : simple, calcul, comparaison), la grille des sociétés indexées et le principe (recherche hybride, agent LangGraph, réponse citée).
+- **Conversation** : l'historique (`st.session_state`), pour chaque réponse la route en pastille, le texte avec ses chiffres surlignés, les citations `[Société, Année, p. X]` en boutons et, pour une comparaison, les deux valeurs et l'écart (`st.metric`). Un clic sur une citation affiche à droite la vraie page du PDF (`GET /page`) avec le chiffre cité surligné, et les infos du document ; « Agrandir » l'ouvre en grand. Des questions de suivi sont proposées sous la dernière réponse.
+
+« Nouvelle question » (barre latérale) efface la conversation et garde les filtres.
+
+## Organisation
+
+| Fichier | Rôle |
+|---|---|
+| `app.py` | point d'entrée : configuration, CSS, `st.navigation`, barre latérale |
+| `api_client.py` | client HTTP de l'API ; toute panne devient une `ApiError` avec un message en français et les commandes à lancer |
+| `formatting.py` | pur : chiffres et citations surlignés, chiffre à chercher dans le PDF, nombres à la française |
+| `suggestions.py` | pur : filtres liés, exemples, questions de suivi |
+| `state.py` | `st.session_state` : filtres, historique, question en attente, citation choisie |
+| `ui.py` | éléments partagés : CSS, badges, erreurs, filtres, citations, panneau du PDF |
+| `views/accueil.py`, `views/conversation.py` | les deux pages |
+| `static/fonts/` | IBM Plex (licence SIL OFL, `OFL.txt`), servie par Streamlit : pas de CDN |
+
+Le CSS de `ui.py` ne fait que ce que le thème ne sait pas faire : nombres en police mono, surligneur, pastilles, panneau du PDF qui reste visible. Le tout est protégé par des garde-fous (`ui.safe_zone`, `try/except` dans `app.py`) : une erreur dans une zone n'empêche pas d'afficher le reste de la page.
+
+## Tests
+
+`tests/test_web_logic.py` (fonctions pures), `tests/test_web_api_client.py` (client, pannes) et `tests/test_web_app.py` (l'application entière avec `AppTest` et une fausse API : parcours, filtres, erreurs). Ni API, ni index, ni navigateur.
+
+## Limites
+
+- Le filtre « Type de document » restreint seulement les années proposées : l'API et l'agent filtrent la recherche par société et par année, pas par type.
+- Le chiffre surligné dans le PDF est celui qui précède la citation dans la réponse (ou la valeur exacte d'une comparaison). Si la page l'écrit autrement (milliards, parenthèses), la page s'affiche sans surlignage.
+- Streamlit ne voit pas toujours les modifications de fichiers sur un dossier synchronisé (OneDrive) : relancer `streamlit run` après une modification du code.
