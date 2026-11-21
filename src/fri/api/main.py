@@ -1,4 +1,9 @@
-"""API FastAPI : `POST /ask` interroge l'agent LangGraph, `GET /health` décrit l'index.
+"""API FastAPI pour l'interface web.
+
+* `POST /ask` : interroge l'agent LangGraph, réponse citée `[Société, Année, p. X]` ;
+* `GET /health` : état de l'API et de l'index ;
+* `GET /companies` : sociétés indexées et leurs documents ;
+* `GET /page` : une page d'un rapport en PNG, avec un chiffre ou un texte surligné.
 
 Usage : uvicorn fri.api.main:app --reload
 
@@ -14,11 +19,13 @@ import logging
 import threading
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Response
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from fri import __version__, config
 from fri.agent.graph import build_graph
+from fri.api import pdf_pages
+from fri.api.catalog import Catalog, CompanyInfo, load_catalog
 from fri.ingestion.indexer import MANIFEST, read_manifest
 from fri.mcp_server import tools
 from fri.schemas import Answer
@@ -27,7 +34,9 @@ logger = logging.getLogger(__name__)
 
 MAX_QUESTION_CHARS = 2000
 MAX_COMPANY_CHARS = 100
+MAX_HIGHLIGHT_CHARS = 200
 MIN_YEAR, MAX_YEAR = 1990, 2100
+PAGE_BROWSER_CACHE = "public, max-age=300"  # une page rendue ne change pas tant que le PDF reste
 
 app = FastAPI(
     title="Financial Report Intelligence",
@@ -186,3 +195,79 @@ def ask(req: AskRequest) -> Answer:
             status_code=500,
             detail="Erreur interne pendant la génération de la réponse (voir les logs de l'API).",
         ) from None
+
+
+def _catalog() -> Catalog:
+    """Catalogue des documents indexés, ou un 503 qui explique comment construire l'index."""
+    try:
+        return load_catalog()
+    except Exception as exc:  # manifeste absent, d'une autre version, JSON illisible...
+        logger.warning("Catalogue indisponible : %s", exc)
+        raise _unavailable(_index_problem(exc)) from exc
+
+
+@app.get(
+    "/companies",
+    response_model=list[CompanyInfo],
+    responses={503: {"model": ErrorResponse, "description": "Index introuvable ou inutilisable."}},
+)
+def companies() -> list[CompanyInfo]:
+    """Sociétés indexées et leurs documents (société, année, type, nom du PDF), triés."""
+    return list(_catalog().companies)
+
+
+@app.get(
+    "/page",
+    response_class=Response,
+    responses={
+        200: {"content": {"image/png": {}}, "description": "Image PNG de la page."},
+        404: {"model": ErrorResponse, "description": "Document, PDF ou page introuvable."},
+        503: {"model": ErrorResponse, "description": "Index introuvable ou PyMuPDF absent."},
+        500: {"model": ErrorResponse, "description": "PDF illisible."},
+    },
+)
+def page_image(
+    doc_name: Annotated[
+        str, Query(min_length=1, max_length=200, description="Document indexé, ex. 3M_2018_10K.")
+    ],
+    page: Annotated[int, Query(ge=1, description="Numéro de page, 1 = première page.")],
+    highlight: Annotated[
+        str | None,
+        Query(
+            max_length=MAX_HIGHLIGHT_CHARS,
+            description="Texte ou chiffre à surligner, ex. 32,765 : les lignes de la page qui le "
+            "contiennent sont surlignées en ambre (casse ignorée).",
+        ),
+    ] = None,
+) -> Response:
+    """Une page d'un rapport indexé en PNG, avec les lignes qui contiennent `highlight` en ambre.
+
+    Seuls les documents de `GET /companies` sont lisibles : `doc_name` n'est jamais utilisé
+    comme chemin tel quel.
+    """
+    doc = _catalog().documents.get(doc_name)
+    if doc is None:  # jamais de chemin construit à partir d'un nom absent de l'index
+        raise HTTPException(
+            status_code=404, detail="Document inconnu : GET /companies liste les documents indexés."
+        )
+    path = pdf_pages.pdf_path(doc.doc_name)
+    if not path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Le PDF de ce document n'est pas disponible sur le serveur (dossier data/pdfs).",
+        )
+    try:
+        png = pdf_pages.render_page_cached(path, page, highlight)
+    except pdf_pages.PageNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ImportError as exc:  # PyMuPDF absent
+        logger.warning("Rendu impossible : %s", exc)
+        raise _unavailable(str(exc)) from exc
+    except Exception:
+        logger.exception("Impossible d'afficher la page")
+        raise HTTPException(
+            status_code=500,
+            detail="Impossible d'afficher cette page (voir les logs de l'API).",
+        ) from None
+    headers = {"Cache-Control": PAGE_BROWSER_CACHE}
+    return Response(content=png, media_type="image/png", headers=headers)
