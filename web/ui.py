@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import html
 import logging
+import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -37,14 +39,14 @@ mark.fig, mark.cite {
   background: rgba(242, 180, 65, 0.22); color: #E8EAED;
   padding: 0.04em 0.28em; border-radius: 3px;
 }
-mark.cite { font-size: 0.88em; }
+mark.cite { font-size: 0.88em; white-space: nowrap; }  /* une citation ne se coupe pas */
 
 .hero h1 {
   font-size: clamp(2.3rem, 4.6vw, 3.8rem); line-height: 1.06; font-weight: 600;
   letter-spacing: -0.025em; margin: 0 0 1rem; padding: 0;
 }
 .hero h1 mark { background: rgba(242, 180, 65, 0.30); color: inherit; padding: 0 0.12em;
-  border-radius: 3px; }
+  border-radius: 3px; white-space: nowrap; }
 .hero p { color: #9AA3AD; font-size: 1.05rem; max-width: 46rem; margin: 0 0 1.5rem; }
 
 .eyebrow {
@@ -95,7 +97,7 @@ dl.meta dd { margin: 0; font-family: "IBM Plex Mono", ui-monospace, monospace; }
 [class*="st-key-example_"] button > div, [class*="st-key-followup_"] button > div { width: 100%; }
 [class*="st-key-example_"] button *, [class*="st-key-followup_"] button * {
   justify-content: flex-start; text-align: left; white-space: normal; overflow: visible;
-  text-overflow: clip; line-height: 1.4;
+  text-overflow: clip; line-height: 1.4; text-wrap: pretty;  /* pas de « ? » seul sur une ligne */
 }
 
 /* Le panneau du PDF reste visible pendant qu'on lit la conversation (il défile seul s'il est
@@ -112,11 +114,12 @@ dl.meta dd { margin: 0; font-family: "IBM Plex Mono", ui-monospace, monospace; }
 [data-testid="stChatMessageAvatarUser"] span, [data-testid="stChatMessageAvatarAssistant"] span {
   color: #9AA3AD;
 }
-[data-testid="stMetric"] { min-height: 6.6rem; }
+[data-testid="stMetric"] { min-height: 8rem; }  /* la carte avec l'écart est plus haute */
 """
 
 ROUTE_LABELS = {"simple": "Question simple", "calcul": "Calcul", "comparaison": "Comparaison"}
 ALL_COMPANIES, ALL_YEARS, ALL_TYPES = "", 0, ""  # valeurs « pas de filtre » des listes
+DEMO_ENV = "FRI_DEMO"
 
 
 @contextmanager
@@ -173,6 +176,8 @@ def _cached_companies(api_url: str) -> tuple[tuple[Company, ...], ApiError | Non
 
 
 def load_companies() -> tuple[list[Company], ApiError | None]:
+    if (failure := _recent_failure()) is not None:
+        return [], failure
     companies, error = _cached_companies(api_client.api_url())
     return list(companies), error
 
@@ -186,16 +191,49 @@ def _cached_health(api_url: str) -> Health | None:
 
 
 def load_health() -> Health | None:
+    if _recent_failure() is not None:
+        return None
     return _cached_health(api_client.api_url())
 
 
+API_DOWN = "api_down"  # (instant, erreur) : la dernière question n'a pas pu joindre l'API
+FAILURE_TTL = 10.0  # secondes, comme le cache de l'état de l'API
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _recent_failure() -> ApiError | None:
+    found = st.session_state.get(API_DOWN)
+    if found is None:
+        return None
+    when, error = found
+    if _now() - when < FAILURE_TTL:
+        return error
+    st.session_state.pop(API_DOWN, None)
+    return None
+
+
+def note_api_result(outcome: Answer | ApiError) -> None:
+    """Une question vient d'aboutir ou d'échouer : la barre latérale et les filtres suivent
+    tout de suite, sans attendre la fin du cache (« API en ligne » à côté d'un message
+    « Impossible de joindre l'API » serait absurde)."""
+    if isinstance(outcome, ApiError) and outcome.kind in {"unreachable", "timeout"}:
+        st.session_state[API_DOWN] = (_now(), outcome)
+    else:
+        st.session_state.pop(API_DOWN, None)
+        _cached_companies.clear()
+        _cached_health.clear()
+
+
 @st.cache_data(ttl=600, max_entries=64, show_spinner=False)
-def _cached_page(api_url: str, doc_name: str, page: int, highlight: str | None) -> bytes:
-    return api_client.page_image(doc_name, page, highlight)
+def _cached_page(api_url: str, doc_name: str, page: int, highlight: tuple[str, ...]) -> bytes:
+    return api_client.page_image(doc_name, page, list(highlight))
 
 
-def load_page(doc_name: str, page: int, highlight: str | None) -> bytes:
-    return _cached_page(api_client.api_url(), doc_name, page, highlight)
+def load_page(doc_name: str, page: int, highlight: tuple[str, ...]) -> bytes:
+    return _cached_page(api_client.api_url(), doc_name, page, tuple(highlight))
 
 
 # --------------------------------------------------------------------------- #
@@ -203,19 +241,24 @@ def load_page(doc_name: str, page: int, highlight: str | None) -> bytes:
 # --------------------------------------------------------------------------- #
 
 
+def is_demo() -> bool:
+    """`python scripts/demo.py` lance l'interface avec FRI_DEMO=1 : modèle simulé, PDF générés."""
+    return os.environ.get(DEMO_ENV, "").strip().lower() in {"1", "true", "yes", "oui"}
+
+
 def render_sidebar(pages: dict) -> None:
     with st.sidebar:
         if st.button("Nouvelle question", type="primary", width="stretch", key="new_question"):
             state.reset_conversation()
             st.switch_page(pages["accueil"])
-        st.html(_status_html(load_health()))
+        st.html(_status_html(load_health(), demo=is_demo()))
 
 
 def _count(value: int | None) -> str:
     return format_number(value) if value is not None else "?"
 
 
-def _status_html(health: Health | None) -> str:
+def _status_html(health: Health | None, demo: bool = False) -> str:
     def line(label: str, value: str, attention: bool = False) -> str:
         value = html.escape(value)
         return (
@@ -231,6 +274,8 @@ def _status_html(health: Health | None) -> str:
             lines.append(line("Index", counts))
         else:
             lines.append(line("Index", "non construit", True))
+    if demo:  # jamais une démonstration prise pour le vrai système
+        lines.append(line("Mode", "démo (LLM simulé)", True))
     return '<div class="status-line">' + "<br>".join(lines) + "</div>"
 
 
@@ -268,9 +313,7 @@ def render_filters(companies: list[Company]) -> None:
     current = state.filters()
     if companies:
         current = suggestions.normalize_filters(current, companies)
-    else:
-        current = dict(state.EMPTY_FILTERS)  # sans catalogue, rien à filtrer
-    state.set_filters(current)
+    state.set_filters(current)  # sans catalogue (API arrêtée), les filtres choisis sont gardés
     session = st.session_state
     session["w_company"] = current["company"] or ALL_COMPANIES
     session["w_doc_type"] = current["doc_type"] or ALL_TYPES
@@ -280,6 +323,15 @@ def render_filters(companies: list[Company]) -> None:
     names = [ALL_COMPANIES, *suggestions.company_names(companies)]
     types = [ALL_TYPES, *suggestions.doc_types_for(companies, company)]
     years = [ALL_YEARS, *suggestions.years_for(companies, company, current["doc_type"])]
+    if not companies:  # listes grisées, mais elles montrent ce qui est choisi
+        names, types, years = (
+            [*options, value] if value else options
+            for options, value in (
+                (names, current["company"]),
+                (types, current["doc_type"]),
+                (years, current["year"]),
+            )
+        )
     callback = dict(on_change=_on_filters_changed, args=(companies,), disabled=not companies)
     left, middle, right = st.columns(3)
     left.selectbox(
@@ -336,28 +388,23 @@ def render_company_grid(companies: list[Company], columns: int = 4) -> None:
 
 
 def render_citations(message_index: int, answer: Answer) -> None:
-    """Les sources de la réponse, en boutons `[Société, Année, p. X]`."""
+    """Les sources de la réponse, en boutons `[Société, Année, p. X]` à leur largeur naturelle
+    (jamais tronqués, quelle que soit la largeur de la colonne)."""
     if not answer.citations:
         return
     chosen = state.selected()
-    per_row = 3
-    for start in range(0, len(answer.citations), per_row):
-        row = st.columns(per_row)
-        for offset, (slot, cite) in enumerate(
-            zip(row, answer.citations[start : start + per_row], strict=False)
-        ):
-            index = start + offset
+    with st.container(horizontal=True, gap="small"):
+        for index, cite in enumerate(answer.citations):
             active = chosen is not None and (chosen.message, chosen.citation) == (
                 message_index,
                 index,
             )
-            slot.button(
+            st.button(
                 cite.label,
                 key=f"cite_{message_index}_{index}",
                 type="primary" if active else "secondary",
                 on_click=state.select_citation,
                 args=(message_index, index),
-                width="stretch",
             )
 
 
@@ -382,15 +429,23 @@ def _show_enlarged(image: bytes, caption: str) -> None:
     st.image(image, width="stretch")
 
 
+def _placeholder() -> str:
+    """Ce que dit le panneau tant qu'aucune page n'est affichée."""
+    messages = state.messages()
+    last = messages[-1] if messages else None
+    if last is not None and last.answer is not None and not last.answer.citations:
+        return "Cette réponse ne cite aucune page du rapport."
+    if last is not None and last.answer is not None:
+        return "Cliquez sur une citation pour voir la page du rapport, avec le chiffre surligné."
+    return "La page du rapport cité s'affichera ici, avec le chiffre surligné."
+
+
 def render_pdf_panel(companies: list[Company]) -> None:
     """La page du rapport citée, avec son chiffre surligné, et les infos du document."""
     selection = state.selected()
     with st.container(key="pdf_panel"), safe_zone("la page du rapport"):
         if selection is None:
-            st.html(
-                '<div class="placeholder">Cliquez sur une citation pour voir la page du '
-                "rapport, avec le chiffre surligné.</div>"
-            )
+            st.html(f'<div class="placeholder">{html.escape(_placeholder())}</div>')
             return
         document = (
             suggestions.find_document(companies, selection.doc_name)
@@ -404,8 +459,8 @@ def render_pdf_panel(companies: list[Company]) -> None:
             "Type": document.doc_type if document else "inconnu",
             "Page": str(selection.page),
         }
-        if selection.figure:
-            rows["Surligné"] = selection.figure
+        if selection.figures:
+            rows["Surligné"] = " · ".join(selection.figures)
         items = "".join(
             f"<dt>{html.escape(label)}</dt><dd>{html.escape(value)}</dd>"
             for label, value in rows.items()
@@ -416,7 +471,7 @@ def render_pdf_panel(companies: list[Company]) -> None:
             return
         try:
             with st.spinner("Chargement de la page..."):
-                image = load_page(doc_name, selection.page, selection.figure)
+                image = load_page(doc_name, selection.page, selection.figures)
         except ApiError as error:
             show_api_error(error)
         else:

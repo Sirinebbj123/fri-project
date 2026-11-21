@@ -173,10 +173,14 @@ def build_followups(
     asked: Sequence[str] = (),
     limit: int = 3,
 ) -> list[Suggestion]:
-    """Questions de suivi sur la société et l'année de la réponse, sans répéter une question."""
+    """Questions de suivi sur la société et l'année de la réponse, sans répéter une question.
+
+    Une comparaison cite deux années : les suggestions portent sur la plus récente.
+    """
     if answer is None or not answer.citations:
         return []
-    company, year = answer.citations[0].company, answer.citations[0].year
+    latest = max(answer.citations, key=lambda cite: cite.year)
+    company, year = latest.company, latest.year
     suggestions = [
         _margin(company, year),
         Suggestion(

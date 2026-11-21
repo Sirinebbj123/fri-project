@@ -106,12 +106,14 @@ def highlight_figures(text: str) -> str:
     return "".join(parts)
 
 
-def figures_by_citation(text: str) -> dict[tuple[str, int, int], str]:
+def figures_by_citation(text: str) -> dict[tuple[str, int, int], tuple[str, ...]]:
     """Pour chaque citation `[Société, Année, p. X]`, le dernier chiffre écrit juste avant elle.
 
-    C'est le chiffre à surligner sur la page du PDF. Clé : (société normalisée, année, page).
+    Ce sont les chiffres à surligner sur la page du PDF. Une page citée plusieurs fois (une marge :
+    résultat d'exploitation, puis chiffre d'affaires) garde chacun de ses chiffres, dans l'ordre.
+    Clé : (société normalisée, année, page).
     """
-    found: dict[tuple[str, int, int], str] = {}
+    found: dict[tuple[str, int, int], list[str]] = {}
     last: str | None = None
     for match in _TOKEN.finditer(text):
         number = match.group("number")
@@ -120,7 +122,8 @@ def figures_by_citation(text: str) -> dict[tuple[str, int, int], str]:
                 last = to_pdf_figure(number) or last
             continue
         key = (company_key(match.group("company")), int(match.group("year")), int(match["page"]))
-        if last and key not in found:
-            found[key] = last
+        figures = found.setdefault(key, [])
+        if last and last not in figures:
+            figures.append(last)
         last = None
-    return found
+    return {key: tuple(figures) for key, figures in found.items() if figures}
