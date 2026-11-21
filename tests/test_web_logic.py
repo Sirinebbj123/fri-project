@@ -76,7 +76,7 @@ def test_dollar_signs_never_reach_the_markdown_renderer():
 
 def test_the_figure_before_a_citation_is_the_one_to_highlight():
     text = "Le chiffre d'affaires de 3M en 2018 est de 32 765 M$ [3M, 2018, p. 42]."
-    assert figures_by_citation(text) == {("3m", 2018, 42): "32,765"}
+    assert figures_by_citation(text) == {("3m", 2018, 42): ("32,765",)}
 
 
 def test_years_are_skipped_when_looking_for_the_figure():
@@ -85,24 +85,37 @@ def test_years_are_skipped_when_looking_for_the_figure():
         "32 765 USD millions en 2018 [3M, 2018, p. 42]. Écart : +1 108 USD millions (+3,5 %)."
     )
     assert figures_by_citation(text) == {
-        ("3m", 2017, 40): "31,657",
-        ("3m", 2018, 42): "32,765",
+        ("3m", 2017, 40): ("31,657",),
+        ("3m", 2018, 42): ("32,765",),
     }
 
 
 def test_a_citation_without_a_figure_gets_none_and_the_next_one_keeps_its_own():
     text = "Voir [3M, 2018, p. 10]. Les dépenses sont de $1,577 millions [3M, 2018, p. 58]."
-    assert figures_by_citation(text) == {("3m", 2018, 58): "1,577"}
+    assert figures_by_citation(text) == {("3m", 2018, 58): ("1,577",)}
 
 
-def test_the_first_figure_of_a_repeated_citation_wins():
-    text = "A 100 [3M, 2018, p. 42] puis B 200 [3M, 2018, p. 42]."
-    assert figures_by_citation(text) == {("3m", 2018, 42): "100"}
+def test_a_page_cited_twice_keeps_each_of_its_figures_in_order():
+    """Une marge cite le résultat d'exploitation puis le chiffre d'affaires, sur la même page :
+    les deux lignes sont à surligner."""
+    text = "A 100 [3M, 2018, p. 42] puis B 200 [3M, 2018, p. 42]. Calcul : 100 / 200 = 50 %."
+    assert figures_by_citation(text) == {("3m", 2018, 42): ("100", "200")}
+
+
+def test_the_same_figure_cited_twice_is_kept_once():
+    text = "A 100 [3M, 2018, p. 42] puis encore 100 [3M, 2018, p. 42]."
+    assert figures_by_citation(text) == {("3m", 2018, 42): ("100",)}
+
+
+def test_only_the_last_figure_before_each_citation_counts():
+    """« de 31 657 à 32 765 [p. 42] » : seul 32 765 est lu sur cette page."""
+    text = "Passé de 31 657 à 32 765 millions [3M, 2018, p. 42]."
+    assert figures_by_citation(text) == {("3m", 2018, 42): ("32,765",)}
 
 
 def test_citation_companies_are_normalized_like_the_api_filters():
     assert figures_by_citation("12 345 [American Express, 2022, p. 5]") == {
-        ("americanexpress", 2022, 5): "12,345"
+        ("americanexpress", 2022, 5): ("12,345",)
     }
     assert company_key("American Express") == company_key("AMERICANEXPRESS")
 
@@ -261,6 +274,15 @@ def test_follow_ups_compare_years_when_the_company_has_several():
     assert first.route == "comparaison" and (first.company, first.year) == ("3M", None)
     assert "2018" in first.question and "2022" in first.question
     assert all(s.company == "3M" for s in followups)
+
+
+def test_follow_ups_after_a_comparison_are_about_the_most_recent_year():
+    """Une comparaison 2018 -> 2022 cite les deux années : on poursuit sur 2022, pas sur 2018."""
+    older, newer = Citation("3M", 2018, 40, "3M_2018_10K"), Citation("3M", 2022, 42, "3M_2022_10K")
+    for cites in ((older, newer), (newer, older)):  # l'ordre des citations n'y change rien
+        answer = Answer("Q", "R [3M, 2018, p. 40] [3M, 2022, p. 42]", "comparaison", cites)
+        simple = [s for s in build_followups(answer, CATALOG, limit=5) if s.route != "comparaison"]
+        assert simple and all(s.year == 2022 for s in simple)
 
 
 def test_follow_ups_for_a_single_year_company_stay_on_that_year():

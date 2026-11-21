@@ -36,6 +36,7 @@ def _answer(pending: dict) -> None:
     with st.chat_message("assistant"):
         with st.status("L'agent cherche les passages, puis rédige la réponse...") as status:
             outcome = _ask(pending)
+            ui.note_api_result(outcome)
             state.clear_pending()  # seulement maintenant : une exécution interrompue la reprend
             if isinstance(outcome, ApiError):
                 status.update(label="La question n'a pas abouti", state="error", expanded=False)
@@ -117,7 +118,7 @@ def render() -> None:
         if not pending["retry"]:
             state.add_question(pending["question"], pending["company"], pending["year"])
 
-    left, right = st.columns([3, 2], gap="large")
+    left, right = st.columns([5, 4], gap="large")
     with right:  # d'abord : la page du rapport reste affichée pendant que l'agent travaille
         ui.render_pdf_panel(companies)
     with left:

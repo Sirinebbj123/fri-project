@@ -132,10 +132,17 @@ def test_page_image_sends_the_highlight_only_when_given(network):
     assert network.calls[-1]["params"] == {
         "doc_name": "3M_2018_10K",
         "page": 42,
-        "highlight": "32,765",
+        "highlight": ["32,765"],
     }
-    api_client.page_image("3M_2018_10K", 42)
-    assert network.calls[-1]["params"] == {"doc_name": "3M_2018_10K", "page": 42}
+    for nothing in (None, "", [], ["", ""]):
+        api_client.page_image("3M_2018_10K", 42, nothing)
+        assert network.calls[-1]["params"] == {"doc_name": "3M_2018_10K", "page": 42}
+
+
+def test_page_image_repeats_the_highlight_parameter_for_several_figures(network):
+    network.reply = FakeResponse(content=b"PNG", content_type="image/png")
+    api_client.page_image("3M_2018_10K", 42, ("7,207", "", "32,765"))
+    assert network.calls[-1]["params"]["highlight"] == ["7,207", "32,765"]
 
 
 def test_page_image_refuses_a_reply_that_is_not_an_image(network):

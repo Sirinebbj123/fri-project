@@ -10,13 +10,16 @@ L'adresse de l'API vient de la variable d'environnement `API_URL` (défaut : loc
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import requests
 
 DEFAULT_API_URL = "http://localhost:8000"
-ASK_TIMEOUT = 180  # la première question charge l'index et les modèles : elle peut être longue
+# (connexion, lecture) : la première question charge l'index et les modèles, elle peut être
+# longue ; mais une API qui ne répond pas du tout se voit en quelques secondes.
+ASK_TIMEOUT = (5, 180)
 FAST_TIMEOUT = (1.5, 15)  # (connexion, lecture) pour les routes qui ne font que lire un fichier
 
 START_API = ("uvicorn fri.api.main:app --reload",)
@@ -339,11 +342,15 @@ def health() -> Health:
     return _parsed(_request("GET", "/health", timeout=FAST_TIMEOUT), Health.from_json)
 
 
-def page_image(doc_name: str, page: int, highlight: str | None = None) -> bytes:
-    """PNG d'une page de rapport, avec `highlight` surligné (GET /page)."""
+def page_image(doc_name: str, page: int, highlight: str | Sequence[str] | None = None) -> bytes:
+    """PNG d'une page de rapport, avec `highlight` surligné (GET /page).
+
+    `highlight` : un texte, ou plusieurs (le paramètre est répété : `highlight=a&highlight=b`).
+    """
     params: dict[str, Any] = {"doc_name": doc_name, "page": page}
-    if highlight:
-        params["highlight"] = highlight
+    wanted = [highlight] if isinstance(highlight, str) else list(highlight or ())
+    if wanted := [text for text in wanted if text]:
+        params["highlight"] = wanted
     response = _request("GET", "/page", timeout=FAST_TIMEOUT, params=params)
     if not response.headers.get("content-type", "").startswith("image/"):
         raise ApiError("bad_response", "L'API n'a pas renvoyé une image pour cette page.")

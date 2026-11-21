@@ -30,7 +30,9 @@ class ChatMessage:
     year: int | None = None
     answer: Answer | None = None  # la réponse de l'agent (assistant)...
     error: ApiError | None = None  # ...ou l'erreur rencontrée
-    figures: dict[tuple[str, int, int], str] = field(default_factory=dict)  # chiffre par citation
+    figures: dict[tuple[str, int, int], tuple[str, ...]] = field(
+        default_factory=dict
+    )  # par citation
 
 
 @dataclass(frozen=True)
@@ -43,7 +45,7 @@ class Selection:
     company: str
     year: int
     page: int
-    figure: str | None  # le chiffre à surligner sur la page
+    figures: tuple[str, ...]  # les chiffres à surligner sur la page
 
 
 def init() -> None:
@@ -100,15 +102,14 @@ def add_question(question: str, company: str | None, year: int | None) -> None:
     messages().append(ChatMessage("user", question, company, year))
 
 
-def _figures(answer: Answer) -> dict[tuple[str, int, int], str]:
-    """Chiffre à surligner par citation : celui du texte, ou la valeur exacte d'une comparaison."""
+def _figures(answer: Answer) -> dict[tuple[str, int, int], tuple[str, ...]]:
+    """Chiffres à surligner par citation : ceux du texte, ou la valeur exacte d'une comparaison."""
     figures = figures_by_citation(answer.answer)
     if answer.comparison:
         for value in (answer.comparison.year_a, answer.comparison.year_b):
             cite = value.citation
-            figures[(company_key(cite.company), cite.year, cite.page)] = value_to_pdf_figure(
-                value.value
-            )
+            key = (company_key(cite.company), cite.year, cite.page)
+            figures[key] = (value_to_pdf_figure(value.value),)
     return figures
 
 
@@ -128,9 +129,9 @@ def select_citation(message_index: int, citation_index: int) -> None:
     if message.answer is None:
         return
     cite = message.answer.citations[citation_index]
-    figure = message.figures.get((company_key(cite.company), cite.year, cite.page))
+    figures = message.figures.get((company_key(cite.company), cite.year, cite.page), ())
     st.session_state[SELECTED] = Selection(
-        message_index, citation_index, cite.doc_name, cite.company, cite.year, cite.page, figure
+        message_index, citation_index, cite.doc_name, cite.company, cite.year, cite.page, figures
     )
 
 

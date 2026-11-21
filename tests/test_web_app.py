@@ -3,6 +3,7 @@
 Aucune API, aucun index, aucun navigateur : `api_client` est remplacé par `FakeApi`.
 """
 
+import html
 import struct
 import sys
 import zlib
@@ -60,6 +61,15 @@ def _metric(year, value, cite):
     return MetricValue("3M", year, "total revenue", value, "USD millions", cite)
 
 
+MARGIN = Answer(
+    "Q",
+    "Valeurs utilisées :\n- Résultat d'exploitation : 7 207 millions [3M, 2018, p. 42]\n"
+    "- Chiffre d'affaires : 32 765 millions [3M, 2018, p. 42]\n\nCalcul : 7 207 / 32 765 = 22,0 %",
+    "calcul",
+    (CITE_2018,),
+)
+NO_SOURCE = Answer("Q", "Je n'ai trouvé aucun passage pertinent.", "simple", ())
+HEALTHY = Health("ok", "0.0.1", True, 12, 10840)
 COMPARISON = Answer(
     "Q",
     "total revenue de 3M : 31 657 USD millions en 2017 [3M, 2017, p. 40], contre 32 765 USD "
@@ -121,7 +131,7 @@ class FakeApi:
         self.answer = SIMPLE
         self.page = tiny_png()
         self.asked: list[tuple] = []  # (question, société, année)
-        self.pages: list[tuple] = []  # (doc_name, page, chiffre surligné)
+        self.pages: list[tuple] = []  # (doc_name, page, chiffres surlignés)
 
     @staticmethod
     def _reply(value):
@@ -258,17 +268,17 @@ def test_the_answer_shows_figures_and_a_button_per_citation(api):
         "[3M, 2018, p. 42]"
     ]
     # la page de la première citation s'affiche tout de suite, avec son chiffre surligné
-    assert api.pages == [("3M_2018_10K", 42, "32,765")]
+    assert api.pages == [("3M_2018_10K", 42, ["32,765"])]
 
 
 def test_clicking_a_citation_shows_its_own_page_and_figure(api):
     api.answer = TWO_SOURCES
     at = start()
     ask_from_home(at)
-    assert api.pages == [("3M_2017_10K", 40, "31,657")]
+    assert api.pages == [("3M_2017_10K", 40, ["31,657"])]
     assert at.button(key="cite_1_0").proto.type == "primary"  # la citation ouverte est pleine
     at.button(key="cite_1_1").click().run()
-    assert api.pages[-1] == ("3M_2018_10K", 42, "32,765")
+    assert api.pages[-1] == ("3M_2018_10K", 42, ["32,765"])
     assert at.button(key="cite_1_1").proto.type == "primary"
     assert at.button(key="cite_1_0").proto.type == "secondary"
 
@@ -281,7 +291,7 @@ def test_a_comparison_shows_the_two_values_and_the_delta_as_metrics(api):
     assert (first.label, first.value) == ("2017", f"31{NBSP}657")
     assert (second.label, second.value) == ("2018", f"32{NBSP}765")
     assert second.delta == f"+1{NBSP}108 (+3,5{NBSP}%)"
-    assert api.pages == [("3M_2017_10K", 40, "31,657")]
+    assert api.pages == [("3M_2017_10K", 40, ["31,657"])]
 
 
 def test_a_comparison_highlights_the_exact_values_not_figures_guessed_from_the_text(api):
@@ -296,9 +306,47 @@ def test_a_comparison_highlights_the_exact_values_not_figures_guessed_from_the_t
     )
     at = start()
     ask_from_home(at)
-    assert api.pages == [("3M_2017_10K", 40, "31,657")]
+    assert api.pages == [("3M_2017_10K", 40, ["31,657"])]
     at.button(key="cite_1_1").click().run()
-    assert api.pages[-1] == ("3M_2018_10K", 42, "32,765")
+    assert api.pages[-1] == ("3M_2018_10K", 42, ["32,765"])
+
+
+def html_blocks(at):
+    """Le contenu des éléments `st.html` de la page (panneau du PDF, barre latérale...)."""
+    return [html.unescape(element.proto.body) for element in at.get("html")]
+
+
+def test_a_margin_highlights_both_of_its_figures_on_the_page(api):
+    """Le résultat d'exploitation et le chiffre d'affaires sont sur la même page : les deux
+    lignes sont surlignées, et le panneau les indique."""
+    api.answer = MARGIN
+    at = start()
+    ask_from_home(at)
+    assert api.pages == [("3M_2018_10K", 42, ["7,207", "32,765"])]
+    assert at.session_state["selected"].figures == ("7,207", "32,765")
+    assert any("7,207 · 32,765" in block for block in html_blocks(at))
+
+
+def test_the_panel_says_when_an_answer_cites_no_page(api):
+    api.answer = NO_SOURCE
+    at = start()
+    ask_from_home(at)
+    blocks = " ".join(html_blocks(at))
+    assert "Cette réponse ne cite aucune page du rapport." in blocks
+    assert "Cliquez sur une citation" not in blocks
+    assert api.pages == []
+
+
+def test_the_empty_conversation_explains_where_the_page_will_show():
+    def script():
+        import state
+        import ui
+
+        state.init()
+        ui.render_pdf_panel([])
+
+    at = AppTest.from_function(script, default_timeout=30).run()
+    assert any("s'affichera ici" in block for block in html_blocks(at))
 
 
 def test_a_follow_up_suggestion_is_asked_with_its_own_filters(api):
@@ -358,6 +406,31 @@ def test_filters_that_no_longer_match_the_index_are_dropped_on_the_next_run(api)
     assert at.selectbox(key="w_company").value == ""
 
 
+def test_filters_survive_an_api_outage_and_still_apply_afterwards(api):
+    """API arrêtée : les listes sont grisées mais montrent ce qui était choisi ; une fois l'API
+    revenue, la question suivante part avec les mêmes filtres (pas une question sans filtre)."""
+    chosen = {"company": "3M", "year": 2018, "doc_type": None}
+    at = start()
+    at.selectbox(key="w_company").select("3M").run()
+    at.selectbox(key="w_year").select(2018).run()
+
+    api.companies = api.health = API_DOWN
+    st.cache_resource.clear()  # le catalogue est gardé quelques secondes
+    at.run()
+    assert not at.exception
+    assert at.session_state["filters"] == chosen
+    assert all(box.disabled for box in at.selectbox)
+    assert (at.selectbox(key="w_company").value, at.selectbox(key="w_year").value) == ("3M", 2018)
+
+    api.companies, api.health = COMPANIES, HEALTHY
+    st.cache_resource.clear()
+    at.run()
+    assert at.session_state["filters"] == chosen
+    assert not any(box.disabled for box in at.selectbox)
+    ask_from_home(at, "Et le résultat net ?")
+    assert api.asked[-1] == ("Et le résultat net ?", "3M", 2018)
+
+
 def test_a_company_card_sets_the_company_filter(api):
     at = start()
     at.button(key="card_amd").click().run()
@@ -382,6 +455,44 @@ def test_an_error_from_the_api_is_shown_and_the_question_can_be_retried(api):
     assert roles == ["user", "assistant"]  # la question n'est pas répétée dans l'historique
     assert api.asked == [("Quel est le CA ?", None, None)] * 2
     assert at.session_state["messages"][-1].answer is SIMPLE
+
+
+def test_a_question_that_cannot_reach_the_api_updates_the_sidebar_and_filters_at_once(api):
+    """Le message dit « Impossible de joindre l'API » : la barre latérale ne doit pas dire
+    « API en ligne » (l'état de l'API est gardé quelques secondes en cache)."""
+    at = start()
+    assert "<mark>hors ligne</mark>" not in " ".join(html_blocks(at))
+    api.answer = API_DOWN  # l'API tombe après l'affichage de la page
+    ask_from_home(at)
+    assert "<mark>hors ligne</mark>" in " ".join(html_blocks(at))
+    assert all(box.disabled for box in at.selectbox)
+
+    api.answer = SIMPLE  # elle revient : « Réessayer » rétablit tout, sans attendre
+    at.button(key="retry_1").click().run()
+    blocks = " ".join(html_blocks(at))
+    assert "<mark>hors ligne</mark>" not in blocks and "en ligne" in blocks
+    assert not any(box.disabled for box in at.selectbox)
+
+
+def test_the_api_is_probed_again_once_the_failure_has_expired(api, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(ui, "_now", lambda: clock[0])
+    at = start()
+    api.answer = API_DOWN
+    ask_from_home(at)
+    assert "<mark>hors ligne</mark>" in " ".join(html_blocks(at))
+    clock[0] += ui.FAILURE_TTL + 1  # l'API répond de nouveau (FakeApi) : on le voit à l'exécution
+    at.run()
+    assert "<mark>hors ligne</mark>" not in " ".join(html_blocks(at))
+    assert not any(box.disabled for box in at.selectbox)
+
+
+def test_an_error_that_is_not_about_reaching_the_api_does_not_mark_it_down(api):
+    api.answer = INDEX_MISSING  # l'API répond : c'est l'index qui manque
+    at = start()
+    ask_from_home(at)
+    assert "<mark>hors ligne</mark>" not in " ".join(html_blocks(at))
+    assert "api_down" not in at.session_state
 
 
 def test_a_question_interrupted_while_the_agent_works_is_resumed_not_lost(api):
@@ -464,3 +575,27 @@ def test_sidebar_status_flags_what_needs_attention():
     no_index = ui._status_html(Health("degraded", "0.0.1", False))
     assert "<mark>non construit</mark>" in no_index
     assert "<mark>hors ligne</mark>" in ui._status_html(None)
+
+
+def test_the_sidebar_announces_the_demo_mode():
+    assert "démo" not in ui._status_html(HEALTHY)
+    assert "<mark>démo (LLM simulé)</mark>" in ui._status_html(HEALTHY, demo=True)
+    assert "<mark>démo (LLM simulé)</mark>" in ui._status_html(None, demo=True)
+
+
+@pytest.mark.parametrize(
+    "value, expected", [("1", True), ("true", True), (" Oui ", True), ("0", False), ("", False)]
+)
+def test_demo_mode_comes_from_the_environment(monkeypatch, value, expected):
+    monkeypatch.setenv("FRI_DEMO", value)
+    assert ui.is_demo() is expected
+    monkeypatch.delenv("FRI_DEMO")
+    assert ui.is_demo() is False
+
+
+def test_the_whole_app_shows_the_demo_mode_in_the_sidebar(api, monkeypatch):
+    at = start()
+    assert not any("démo (LLM simulé)" in block for block in html_blocks(at))
+    monkeypatch.setenv("FRI_DEMO", "1")
+    at = start()
+    assert any("<mark>démo (LLM simulé)</mark>" in block for block in html_blocks(at))
