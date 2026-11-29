@@ -75,13 +75,25 @@ def test_each_document_has_company_year_type_and_name(client, tmp_path, monkeypa
         {
             "company": "3M",
             "documents": [
-                {"doc_name": "3M_2022Q2_10Q", "company": "3M", "year": 2022, "doc_type": "10-Q"}
+                {
+                    "doc_name": "3M_2022Q2_10Q",
+                    "company": "3M",
+                    "year": 2022,
+                    "quarter": 2,
+                    "doc_type": "10-Q",
+                }
             ],
         },
         {
             "company": "AMD",
             "documents": [
-                {"doc_name": "AMD_2022_10K", "company": "AMD", "year": 2022, "doc_type": "10-K"}
+                {
+                    "doc_name": "AMD_2022_10K",
+                    "company": "AMD",
+                    "year": 2022,
+                    "quarter": None,
+                    "doc_type": "10-K",
+                }
             ],
         },
     ]

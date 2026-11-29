@@ -16,11 +16,11 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel  #
 from fri import __version__, config  # noqa: E402
 from fri.agent.graph import build_graph  # noqa: E402
 from fri.agent.prompts import NO_RESULT_ANSWER  # noqa: E402
-from fri.api import main  # noqa: E402
+from fri.api import doc_type_filter, main  # noqa: E402
 from fri.ingestion.indexer import INDEX_VERSION, MANIFEST  # noqa: E402
 from fri.mcp_server import tools  # noqa: E402
 from fri.mcp_server.demo import demo_retriever  # noqa: E402
-from fri.schemas import Answer  # noqa: E402
+from fri.schemas import Answer, Chunk, ChunkMetadata, DocType, SearchResult  # noqa: E402
 
 QUESTION_3M = "Quel est le chiffre d'affaires de 3M en 2018 ?"
 
@@ -155,6 +155,138 @@ def test_ask_filters_reach_the_retriever(client):
     prompt = seen[0][-1].content
     assert "[AMD, 2022, p. 51]" in prompt
     assert "3M" not in prompt  # aucun passage d'une autre société
+
+
+# --- /ask : filtre « type de document » --------------------------------------------------------
+
+
+def _result(doc_name: str, doc_type: DocType, text: str) -> SearchResult:
+    meta = ChunkMetadata(company="AMD", year=2022, doc_type=doc_type, doc_name=doc_name, page=4)
+    return SearchResult(chunk=Chunk(id=doc_name, text=text, metadata=meta), score=1.0)
+
+
+ANNUAL = _result("AMD_2022_10K", DocType.TEN_K, "Net revenue for 2022 was $23,601 million.")
+QUARTERLY = _result("AMD_2022Q2_10Q", DocType.TEN_Q, "Net revenue for Q2 was $6,550 million.")
+
+
+class NativeRetriever:
+    """Comme `HybridRetriever` : `search` accepte `doc_type` et filtre lui-même."""
+
+    def __init__(self):
+        self.doc_types = []
+
+    def search(self, query, company=None, year=None, k=8, doc_type=None):
+        self.doc_types.append(doc_type)
+        found = [ANNUAL, QUARTERLY]
+        return [r for r in found if doc_type is None or r.chunk.metadata.doc_type == doc_type]
+
+
+class PlainRetriever:
+    """Comme le retriever de la démonstration : `search` ne connaît pas `doc_type`."""
+
+    def __init__(self):
+        self.ks = []
+
+    def search(self, query, company=None, year=None, k=8):
+        self.ks.append(k)
+        return [ANNUAL, QUARTERLY]
+
+
+def passages_given_to_the_llm(client, payload):
+    seen = []
+
+    class SpyLLM(FakeListChatModel):
+        def invoke(self, messages, *args, **kwargs):
+            seen.append(messages[-1].content)
+            return super().invoke(messages, *args, **kwargs)
+
+    main.set_graph(build_graph(llm=SpyLLM(responses=["ok"])))
+    resp = client.post("/ask", json={"question": "What was the net revenue?", **payload})
+    assert resp.status_code == 200, resp.text
+    return seen[0]
+
+
+def test_the_document_type_reaches_a_retriever_that_can_filter(client):
+    retriever = NativeRetriever()
+    tools.set_retriever(retriever)
+    prompt = passages_given_to_the_llm(client, {"company": "AMD", "doc_type": "10-Q"})
+    assert retriever.doc_types == [DocType.TEN_Q]
+    assert "$6,550" in prompt and "$23,601" not in prompt
+
+
+def test_the_document_type_is_applied_for_a_retriever_that_cannot_filter(client):
+    retriever = PlainRetriever()
+    tools.set_retriever(retriever)
+    prompt = passages_given_to_the_llm(client, {"company": "AMD", "doc_type": "10-K"})
+    assert "$23,601" in prompt and "$6,550" not in prompt
+    assert retriever.ks[0] > config.settings.top_k  # plus de passages demandés, puis triés
+
+
+def test_the_document_type_of_a_question_does_not_leak_into_the_next_one(client):
+    retriever = NativeRetriever()
+    tools.set_retriever(retriever)
+    passages_given_to_the_llm(client, {"doc_type": "10-Q"})
+    prompt = passages_given_to_the_llm(client, {})
+    assert retriever.doc_types == [DocType.TEN_Q, None]
+    assert "$6,550" in prompt and "$23,601" in prompt
+
+
+def test_without_a_document_type_the_retriever_is_left_alone(client):
+    retriever = NativeRetriever()
+    tools.set_retriever(retriever)
+    passages_given_to_the_llm(client, {"company": "AMD"})
+    assert tools.get_retriever() is retriever
+
+
+def test_the_retriever_is_wrapped_only_once(client):
+    retriever = NativeRetriever()
+    tools.set_retriever(retriever)
+    for _ in range(3):
+        passages_given_to_the_llm(client, {"doc_type": "10-K"})
+    wrapped = tools.get_retriever()
+    assert isinstance(wrapped, doc_type_filter.DocTypeRetriever) and wrapped.inner is retriever
+
+
+def test_concurrent_questions_keep_their_own_document_type(client):
+    """Chaque requête a son fil et son contexte : un type ne déborde pas sur une autre question."""
+    seen = []
+
+    class SlowRetriever:
+        def search(self, query, company=None, year=None, k=8, doc_type=None):
+            time.sleep(0.02)
+            seen.append((query, doc_type))
+            return []
+
+    tools.set_retriever(SlowRetriever())
+    use_llm()
+    kinds = ["10-K", "10-Q", None] * 4
+
+    def ask_one(item):
+        number, kind = item
+        return client.post("/ask", json={"question": f"question {number}", "doc_type": kind})
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        replies = list(pool.map(ask_one, enumerate(kinds)))
+    assert all(reply.status_code == 200 for reply in replies)
+    expected = {(f"question {i}", DocType(kind) if kind else None) for i, kind in enumerate(kinds)}
+    assert set(seen) == expected
+
+
+@pytest.mark.parametrize(
+    "written, expected",
+    [("10-K", "10-K"), ("10K", "10-K"), ("10-q", "10-Q"), ("", None), ("  ", None), (None, None)],
+)
+def test_the_document_type_is_read_in_its_usual_spellings(client, written, expected):
+    retriever = NativeRetriever()
+    tools.set_retriever(retriever)
+    passages_given_to_the_llm(client, {"doc_type": written})
+    assert retriever.doc_types == [DocType(expected) if expected else None]
+
+
+def test_an_unknown_document_type_is_refused(client):
+    resp = client.post("/ask", json={"question": "revenue", "doc_type": "20-F"})
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"][-1] == "doc_type"
 
 
 def test_ask_without_passage_does_not_call_the_llm(client):

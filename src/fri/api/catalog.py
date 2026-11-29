@@ -1,4 +1,4 @@
-"""Catalogue des documents indexés : société, année, type et nom du PDF, lus dans manifest.json.
+"""Catalogue des documents indexés : société, année, trimestre, type et nom du PDF (manifest.json).
 
 Le manifeste n'est relu que lorsque le fichier change (date et taille) : une mise à jour de
 l'index (`python -m fri.ingestion.indexer --update`) est prise en compte sans redémarrer l'API.
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from fri import config
 from fri.ingestion.indexer import MANIFEST, read_manifest
-from fri.ingestion.metadata import company_key, parse_doc_name
+from fri.ingestion.metadata import company_key, parse_doc_info
 from fri.schemas import DocType
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,9 @@ class DocumentInfo(BaseModel):
     doc_name: str = Field(description="Nom du PDF sans extension, ex. 3M_2018_10K.")
     company: str = Field(description="Société, telle qu'écrite dans le nom du PDF.")
     year: int
+    quarter: int | None = Field(
+        default=None, description="Trimestre d'un 10-Q (PEPSICO_2023Q1_10Q -> 1), sinon null."
+    )
     doc_type: DocType = Field(description="10-K, 10-Q, 8-K, earnings ou other.")
 
 
@@ -55,11 +58,17 @@ def _document_info(doc_name: object) -> DocumentInfo | None:
         logger.warning("Document ignoré (nom de fichier non sûr) : %r", doc_name)
         return None
     try:
-        company, year, doc_type = parse_doc_name(doc_name)
+        info = parse_doc_info(doc_name)
     except ValueError:
         logger.warning("Document ignoré (nom inattendu) : %s", doc_name)
         return None
-    return DocumentInfo(doc_name=doc_name, company=company, year=year, doc_type=doc_type)
+    return DocumentInfo(
+        doc_name=doc_name,
+        company=info.company,
+        year=info.year,
+        quarter=info.quarter,
+        doc_type=info.doc_type,
+    )
 
 
 @lru_cache(maxsize=8)
@@ -78,7 +87,7 @@ def _build_catalog(index_dir: str, mtime_ns: int, size: int) -> Catalog:
         groups.setdefault(company_key(info.company), []).append(info)
     companies: list[CompanyInfo] = []
     for docs in groups.values():
-        docs.sort(key=lambda d: (d.year, d.doc_type, d.doc_name))
+        docs.sort(key=lambda d: (d.year, d.doc_type, d.quarter or 0, d.doc_name))
         companies.append(CompanyInfo(company=docs[0].company, documents=docs))
     companies.sort(key=lambda c: (c.company.casefold(), c.company))
     return Catalog(companies=tuple(companies), documents=documents)

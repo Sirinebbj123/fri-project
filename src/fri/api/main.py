@@ -1,6 +1,7 @@
 """API FastAPI pour l'interface web.
 
-* `POST /ask` : interroge l'agent LangGraph, réponse citée `[Société, Année, p. X]` ;
+* `POST /ask` : interroge l'agent LangGraph, réponse citée `[Société, Année, p. X]` ; filtres
+  société, année et type de document ;
 * `GET /health` : état de l'API et de l'index ;
 * `GET /companies` : sociétés indexées et leurs documents ;
 * `GET /page` : une page d'un rapport en PNG, avec un chiffre ou un texte surligné.
@@ -24,11 +25,12 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from fri import __version__, config
 from fri.agent.graph import build_graph
-from fri.api import pdf_pages
+from fri.api import doc_type_filter, pdf_pages
 from fri.api.catalog import Catalog, CompanyInfo, load_catalog
 from fri.ingestion.indexer import MANIFEST, read_manifest
 from fri.mcp_server import tools
-from fri.schemas import Answer, YearComparison
+from fri.retrieval.filters import parse_doc_type
+from fri.schemas import Answer, DocType, YearComparison
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +65,24 @@ class AskRequest(BaseModel):
         le=MAX_YEAR,
         description=f"Filtre année du rapport ({MIN_YEAR}-{MAX_YEAR}), ex. 2018.",
     )
+    doc_type: DocType | None = Field(
+        default=None,
+        description="Filtre type de document : « 10-K » (annuel), « 10-Q » (trimestriel)... "
+        "« 10K » et « 10k » sont acceptés.",
+    )
 
     @field_validator("company")
     @classmethod
     def _blank_company_means_no_filter(cls, value: str | None) -> str | None:
         return value or None
+
+    @field_validator("doc_type", mode="before")
+    @classmethod
+    def _read_doc_type(cls, value: object) -> object:
+        """« 10K », « 10-k » -> DocType.TEN_K ; vide = pas de filtre ; inconnu = 422."""
+        if isinstance(value, str):
+            return parse_doc_type(value) if value.strip() else None
+        return value
 
 
 class AskResponse(Answer):
@@ -193,9 +208,12 @@ def ask(req: AskRequest) -> AskResponse:
     # valider le corps, donc une requête invalide recevrait un 503 quand l'index manque.
     try:
         graph = get_graph()
-        state = graph.invoke(
-            {"question": req.question, "company": req.company, "year": req.year, "route": None}
-        )
+        if req.doc_type is not None:
+            doc_type_filter.install()
+        with doc_type_filter.only(req.doc_type):
+            state = graph.invoke(
+                {"question": req.question, "company": req.company, "year": req.year, "route": None}
+            )
         return AskResponse(**state["answer"].model_dump(), comparison=state.get("comparison"))
     except HTTPException:
         raise
