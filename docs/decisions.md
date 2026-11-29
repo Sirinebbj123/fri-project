@@ -32,14 +32,12 @@
 | 2026-11 | `_load_index_retriever()` renvoie `HybridRetriever.load()` ; index absent = pas de `manifest.json` | Un index à moitié construit n'est jamais chargé |
 | | Le serveur MCP charge l'index et le modèle au démarrage, et démarre quand même si l'index manque | Premier appel rapide dans Claude Desktop ; erreur visible dans les logs, message clair dans l'outil |
 | | `DATA_DIR` / `INDEX_DIR` relatifs résolus depuis la racine du dépôt | Claude Desktop lance le serveur depuis un autre dossier que le dépôt |
-
-| 2026-11 | Mise à jour incrémentale : empreinte SHA-256 de chaque PDF dans `manifest.json`, `--update` ne recalcule que les rapports nouveaux ou modifiés | Ajouter un rapport prend une minute au lieu de reconstruire 28 000 chunks (~36 min) |
-| | Un rapport est remplacé en entier (suppression de ses chunks dans Chroma et `chunks.jsonl`, puis ajout) | Ids de chunks stables et aucun reste de l'ancienne version, même si le nombre de pages change |
-| | Réglages de l'index existant (modèle, taille des chunks) réutilisés par `--update` | Jamais deux réglages mélangés dans le même index |
-| | Pas de manifeste pendant la mise à jour ; `--remove` mémorisé (`excluded`) ; PDF disparus retirés seulement avec `--prune` | Un index à moitié modifié n'est jamais chargé ; un rapport retiré ne revient pas tout seul ; pas de perte si un PDF est déplacé |
-
-| 2026-11 | Client MCP en Python (`fri.mcp_server.client`, SDK `mcp`) en plus de MCP Inspector | Démonstration reproductible en une commande, testée en CI, avec une trace Markdown pour le rapport |
-| | Le client lance le serveur comme Claude Desktop (sous-processus, stdio) et lui transmet l'environnement | Même chemin que les vrais clients ; `INDEX_DIR` et les clés API du terminal sont pris en compte |
+| 2026-11 | Évaluation sur les seules questions dont le document est indexé ; rangs comptés en pages distinctes du bon document | Ne pas compter comme ratée une question dont le PDF n'est pas dans l'index ; plusieurs chunks d'une page = une page |
+| | Filtres société + année du document activés par défaut pendant l'évaluation, `--no-filters` en option | Même situation que l'utilisateur qui choisit la société dans l'interface |
+| | Un seul appel au juge par question : exactitude + fidélité en JSON | Deux fois moins d'appels à l'API ; verdict illisible = faux |
+| | CSV de génération écrit question par question, reprise automatique | Les quotas des API gratuites coupent souvent les longues séries |
+| | Split train / test par société (30 % en test, graine 42), calculé sur les 150 questions | Le modèle fine-tuné ne voit jamais les rapports du test ; split stable quel que soit l'index |
+| | Fine-tuning sur le texte des pages de preuve FinanceBench, `MultipleNegativesRankingLoss` | Paires positives fiables sans annotation ; négatifs gratuits dans le paquet |
 
 | 2026-11 | API : `POST /ask` appelle le graphe LangGraph, construit une seule fois (verrou) ; index, paquet ou clé du LLM absents = 503 qui dit quoi faire, jamais mis en cache | Les requêtes suivantes réessaient : inutile de relancer l'API après `python -m fri.ingestion.indexer` |
 | | `GET /health` répond toujours 200 (`ok` ou `degraded`) | Un index absent ne doit pas faire redémarrer un conteneur en boucle |
