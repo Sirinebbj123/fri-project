@@ -15,11 +15,13 @@ from formatting import (  # noqa: E402
     NBSP,
     company_key,
     figures_by_citation,
+    format_amount,
     format_delta,
     format_number,
     highlight_figures,
     plain_markdown,
     to_pdf_figure,
+    unit_label,
     value_to_pdf_figure,
 )
 from suggestions import (  # noqa: E402
@@ -121,6 +123,17 @@ def test_citation_companies_are_normalized_like_the_api_filters():
 
 
 @pytest.mark.parametrize(
+    "name", ["3M Company", "Apple Inc.", "The AES Corporation", "American Express", "Company"]
+)
+def test_company_names_are_compared_like_the_api_does(name):
+    """Formes juridiques ignorées (« 3M Company » = « 3M ») : la même règle que le retrieval."""
+    pytest.importorskip("pydantic")
+    from fri.ingestion.metadata import company_key as api_company_key
+
+    assert company_key(name) == api_company_key(name)
+
+
+@pytest.mark.parametrize(
     "token, expected",
     [
         ("32 765", "32,765"),  # français
@@ -170,6 +183,45 @@ def test_delta_shows_the_sign_and_the_percentage():
     assert format_delta(1108.0, 3.5) == f"+1{NBSP}108 (+3,5{NBSP}%)"
     assert format_delta(-509.0, -2.04) == f"-509 (-2{NBSP}%)"
     assert format_delta(1108.0, None) == f"+1{NBSP}108"  # pas de pourcentage si la base vaut 0
+
+
+@pytest.mark.parametrize(
+    "value, unit, expected",
+    [
+        (32765.0, "USD millions", f"32{NBSP}765{NBSP}M$"),
+        (8.89, "USD per share", f"8,89{NBSP}$"),
+        (0.3, "USD per share", f"0,30{NBSP}$"),  # deux décimales, comme un prix
+        (21.4, "%", f"21,4{NBSP}%"),
+        (1630.0, "millions of shares", f"1{NBSP}630{NBSP}M"),
+        (1.5, "ratio", "1,5"),
+        (120.0, "stores", f"120{NBSP}stores"),  # unité inconnue : telle quelle
+        (32765.0, None, f"32{NBSP}765"),
+    ],
+)
+def test_a_value_is_shown_with_its_unit(value, unit, expected):
+    assert format_amount(value, unit) == expected
+
+
+def test_units_are_named_in_french():
+    assert unit_label("USD millions") == "en millions de dollars"
+    assert unit_label("USD per share") == "en dollars par action"
+    assert unit_label("%") == "en pourcentage"
+    assert unit_label("stores") == "stores" and unit_label(None) == ""
+
+
+def test_the_delta_follows_the_unit():
+    assert format_delta(1108.0, 3.5, "USD millions") == f"+1{NBSP}108{NBSP}M$ (+3,5{NBSP}%)"
+    assert format_delta(-0.96, -10.8, "USD per share") == f"-0,96{NBSP}$ (-10,8{NBSP}%)"
+    # entre deux pourcentages : des points, et pas de « % de % »
+    assert format_delta(2.5, 11.7, "%") == f"+2,5{NBSP}pts"
+    assert format_delta(-1.0, -5.0, "%") == f"-1{NBSP}pt"
+
+
+def test_a_per_share_value_is_looked_for_with_two_decimals():
+    assert value_to_pdf_figure(0.3, "USD per share") == "0.30"  # le rapport écrit « 0.30 »
+    assert value_to_pdf_figure(8.89, "USD per share") == "8.89"
+    assert value_to_pdf_figure(21.4, "%") == "21.4"
+    assert value_to_pdf_figure(31657.0, "USD millions") == "31,657"
 
 
 # --- Filtres ----------------------------------------------------------------------------------
@@ -249,7 +301,7 @@ def test_examples_cover_the_three_routes_with_documents_that_exist():
     assert (simple.company, simple.year) == ("3M", 2022)
     assert "3M" in simple.question and "2022" in simple.question
     assert (comparaison.company, comparaison.year) == ("3M", None)  # deux années : pas de filtre
-    assert "2018" in comparaison.question and "2022" in comparaison.question
+    assert "entre FY2018 et FY2022" in comparaison.question  # écrites comme FinanceBench
 
 
 def test_no_comparison_example_when_no_company_has_two_years():
@@ -316,3 +368,15 @@ def test_every_suggestion_takes_the_route_it_claims():
     ]
     for suggestion in suggestions:
         assert classify_question(suggestion.question) == suggestion.route, suggestion.question
+
+
+def test_the_agent_reads_the_fiscal_years_of_the_comparison_example():
+    """« FY2018 » et « FY2022 » : le routeur doit y lire 2018 et 2022, dans cet ordre."""
+    pytest.importorskip("langgraph")
+    from fri.agent.graph import find_years
+
+    comparaison = build_examples(CATALOG)[2]
+    assert find_years(comparaison.question) == [2018, 2022]
+    assert find_years(FALLBACK_EXAMPLES[2].question) == [2018, 2022]
+    # le chiffre « 3 » de « 3M » et les années ne sont pas pris pour des montants à surligner
+    assert "<mark" not in highlight_figures(comparaison.question)

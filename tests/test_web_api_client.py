@@ -73,11 +73,24 @@ def test_ask_sends_the_question_and_filters(network):
     answer = api_client.ask("Q ?", company="3M", year=2018)
     [call] = network.calls
     assert (call["method"], call["url"]) == ("POST", "http://api.test:8000/ask")
-    assert call["json"] == {"question": "Q ?", "company": "3M", "year": 2018}
+    assert call["json"] == {"question": "Q ?", "company": "3M", "year": 2018, "doc_type": None}
     assert call["timeout"] == api_client.ASK_TIMEOUT
     assert answer.route == "simple" and answer.comparison is None
     assert answer.citations == (api_client.Citation("3M", 2018, 42, "3M_2018_10K"),)
     assert answer.citations[0].label == "[3M, 2018, p. 42]"
+
+
+def test_ask_sends_the_document_type(network):
+    network.reply = FakeResponse(data=ANSWER)
+    api_client.ask("Q ?", company="AMD", doc_type="10-Q")
+    assert network.calls[0]["json"]["doc_type"] == "10-Q"
+
+
+def test_a_citation_returned_twice_is_kept_once(network):
+    """Deux exercices lus sur la même page : l'agent cite deux fois la même page."""
+    other = {**CITATION, "page": 58}
+    network.reply = FakeResponse(data={**ANSWER, "citations": [CITATION, CITATION, other]})
+    assert [c.page for c in api_client.ask("Q ?").citations] == [42, 58]
 
 
 def test_ask_reads_the_comparison_values(network):
@@ -113,6 +126,10 @@ def test_companies_and_health_are_read(network):
     network.reply = FakeResponse(data=[{"company": "3M", "documents": [doc]}])
     [company] = api_client.companies()
     assert company.company == "3M" and company.documents[0].doc_type == "10-K"
+    assert company.documents[0].quarter is None  # une API plus ancienne ne l'envoie pas
+    quarterly = {**doc, "doc_name": "3M_2022Q2_10Q", "doc_type": "10-Q", "quarter": 2}
+    network.reply = FakeResponse(data=[{"company": "3M", "documents": [quarterly]}])
+    assert api_client.companies()[0].documents[0].quarter == 2
     network.reply = FakeResponse(
         data={
             "status": "ok",
@@ -249,6 +266,7 @@ def test_another_503_keeps_the_message_of_the_api(network):
         ("question", "entre 1 et 2000"),
         ("year", "entre 1990 et 2100"),
         ("company", "trop long"),
+        ("doc_type", "type de document"),
         ("page", "supérieur ou égal à 1"),
     ],
 )

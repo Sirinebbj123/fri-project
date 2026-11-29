@@ -4,7 +4,8 @@ Fonctions pures, sans Streamlit : testables sans interface.
 
 Les questions mêlent le français et le terme anglais du rapport entre parenthèses (« chiffre
 d'affaires (total revenue) ») : les rapports FinanceBench sont en anglais et la recherche
-retrouve mieux la bonne ligne du tableau avec le mot du rapport.
+retrouve mieux la bonne ligne du tableau avec le mot du rapport. L'exemple de comparaison écrit
+ses années comme FinanceBench (« FY2017 ») : le routeur de l'agent les lit comme « 2017 ».
 """
 
 from __future__ import annotations
@@ -40,7 +41,8 @@ FALLBACK_EXAMPLES = (
     ),
     Suggestion(
         "comparaison",
-        "Comment le chiffre d'affaires (total revenue) de 3M a-t-il évolué entre 2018 et 2022 ?",
+        "Comment le chiffre d'affaires (total revenue) de 3M a-t-il évolué entre FY2018 et "
+        "FY2022 ?",
         "3M",
         None,
     ),
@@ -141,8 +143,14 @@ def _margin(company: str, year: int) -> Suggestion:
     return Suggestion("calcul", question, company, year)
 
 
-def _evolution(company: str, metric: str, first: int, second: int) -> Suggestion:
-    question = f"Comment {metric} de {company} a-t-il évolué entre {first} et {second} ?"
+def _evolution(
+    company: str, metric: str, first: int, second: int, fiscal: bool = False
+) -> Suggestion:
+    """`fiscal` : années écrites « FY2017 » (exercice fiscal), comme dans FinanceBench."""
+    prefix = "FY" if fiscal else ""
+    question = (
+        f"Comment {metric} de {company} a-t-il évolué entre {prefix}{first} et {prefix}{second} ?"
+    )
     return Suggestion("comparaison", question, company, None)  # deux années : pas de filtre d'année
 
 
@@ -162,7 +170,7 @@ def build_examples(companies: Sequence[Company]) -> list[Suggestion]:
         if len(company_years) >= 2:
             first, second = company_years[-2], company_years[-1]
             metric = "le chiffre d'affaires (total revenue)"
-            examples.append(_evolution(company.company, metric, first, second))
+            examples.append(_evolution(company.company, metric, first, second, fiscal=True))
             break
     return examples
 

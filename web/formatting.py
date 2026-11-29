@@ -1,5 +1,5 @@
 """Mise en forme du texte des réponses : chiffres et citations surlignés, chiffre à chercher
-dans le PDF, nombres à la française.
+dans le PDF, nombres à la française avec leur unité.
 
 Fonctions pures, sans Streamlit : testables sans interface.
 """
@@ -24,9 +24,27 @@ _TOKEN = re.compile(f"{_CITATION}|{_NUMBER}")
 _YEAR = re.compile(r"(?:19|20)\d{2}")
 
 
+# Les mêmes mots que `fri.ingestion.metadata` (l'interface ne dépend pas du paquet `fri`).
+_LEGAL_WORDS = frozenset(
+    "the inc incorporated corp corporation company co ltd limited plc llc".split()
+)
+
+# Unités renvoyées par l'agent (`fri.agent.metrics`) -> (suffixe d'une valeur, libellé).
+UNITS = {
+    "USD millions": ("M$", "en millions de dollars"),
+    "USD per share": ("$", "en dollars par action"),
+    "%": ("%", "en pourcentage"),
+    "millions of shares": ("M", "en millions d'actions"),
+    "ratio": ("", "ratio"),
+}
+PERCENT, PER_SHARE = "%", "USD per share"
+
+
 def company_key(company: str) -> str:
-    """Même normalisation que l'API : « American Express » = « AMERICANEXPRESS »."""
-    return re.sub(r"[^0-9a-z]+", "", company.casefold())
+    """Même normalisation que l'API : « American Express » = « AMERICANEXPRESS », et les
+    formes juridiques sont ignorées (« 3M Company » = « 3M », « Apple Inc. » = « APPLE »)."""
+    words = [word for word in re.split(r"[^0-9a-z]+", company.casefold()) if word]
+    return "".join([word for word in words if word not in _LEGAL_WORDS] or words)
 
 
 def _is_figure(token: str) -> bool:
@@ -51,9 +69,12 @@ def to_pdf_figure(token: str) -> str | None:
     return f"{grouped}.{decimals}" if decimals else grouped
 
 
-def value_to_pdf_figure(value: float) -> str:
-    """31657.0 -> « 31,657 » ; 12.5 -> « 12.5 »."""
+def value_to_pdf_figure(value: float, unit: str | None = None) -> str:
+    """31657.0 -> « 31,657 » ; 12.5 -> « 12.5 ». Un montant par action garde ses deux
+    décimales, comme dans le rapport : 0.3 -> « 0.30 », 8.0 -> « 8.00 »."""
     value = abs(value)
+    if unit == PER_SHARE:
+        return f"{value:,.2f}"
     if float(value).is_integer():
         return f"{value:,.0f}"
     return f"{value:,.2f}".rstrip("0").rstrip(".")
@@ -65,10 +86,39 @@ def format_number(value: float) -> str:
     return text.replace(",", NBSP).replace(".", ",")
 
 
-def format_delta(delta: float, pct_change: float | None) -> str:
-    """« +1 108 (+3,5 %) » : écart absolu et relatif (signe ASCII, lu par st.metric)."""
+def unit_label(unit: str | None) -> str:
+    """« USD millions » -> « en millions de dollars » ; une unité inconnue reste telle quelle."""
+    return UNITS.get(unit or "", ("", unit or ""))[1]
+
+
+def _with_unit(text: str, unit: str | None) -> str:
+    suffix = UNITS[unit][0] if unit in UNITS else (unit or "")
+    return f"{text}{NBSP}{suffix}" if suffix else text
+
+
+def format_amount(value: float, unit: str | None = None) -> str:
+    """Une valeur avec son unité : « 32 765 M$ », « 8,89 $ » (par action), « 21,4 % ».
+
+    Un montant par action garde deux décimales (« 0,30 $ »). Sans unité : le nombre seul.
+    """
+    if unit == PER_SHARE:
+        number = f"{value:,.2f}".replace(",", NBSP).replace(".", ",")
+    else:
+        number = format_number(value)
+    return _with_unit(number, unit)
+
+
+def format_delta(delta: float, pct_change: float | None, unit: str | None = None) -> str:
+    """« +1 108 M$ (+3,5 %) » : écart absolu et relatif (signe ASCII, lu par st.metric).
+
+    Entre deux pourcentages, l'écart est en points (« +2,5 pts ») : une marge qui passe de
+    20 % à 22 % gagne 2 points, pas « 10 % ».
+    """
     sign = "+" if delta >= 0 else "-"
-    text = f"{sign}{format_number(abs(delta))}"
+    if unit == PERCENT:
+        points = "pt" if abs(delta) < 2 else "pts"
+        return f"{sign}{format_number(abs(delta))}{NBSP}{points}"
+    text = sign + format_amount(abs(delta), unit)
     if pct_change is not None:
         pct_sign = "+" if pct_change >= 0 else "-"
         text += f" ({pct_sign}{format_number(round(abs(pct_change), 1))}{NBSP}%)"

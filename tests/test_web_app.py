@@ -131,6 +131,7 @@ class FakeApi:
         self.answer = SIMPLE
         self.page = tiny_png()
         self.asked: list[tuple] = []  # (question, société, année)
+        self.doc_types: list = []  # le type de document demandé avec chaque question
         self.pages: list[tuple] = []  # (doc_name, page, chiffres surlignés)
 
     @staticmethod
@@ -142,8 +143,9 @@ class FakeApi:
         return value
 
     def install(self, monkeypatch):
-        def ask(question, company=None, year=None):
+        def ask(question, company=None, year=None, doc_type=None):
             self.asked.append((question, company, year))
+            self.doc_types.append(doc_type)
             return self._reply(self.answer)
 
         def page_image(doc_name, page, highlight=None):
@@ -235,8 +237,66 @@ def test_the_form_asks_the_question_with_the_chosen_filters(api):
     at.selectbox(key="w_year").select(2018).run()
     ask_from_home(at, "Quel est le CA ?")
     assert api.asked == [("Quel est le CA ?", "3M", 2018)]
+    assert api.doc_types == [None]
     assert [m.role for m in at.session_state["messages"]] == ["user", "assistant"]
     assert len(at.chat_input) == 1  # on est sur la page Conversation
+
+
+WITH_QUARTERLY = [
+    Company(
+        "AMD",
+        (
+            Document("AMD_2021_10K", "AMD", 2021, "10-K"),
+            Document("AMD_2022_10K", "AMD", 2022, "10-K"),
+            Document("AMD_2022Q2_10Q", "AMD", 2022, "10-Q", 2),
+        ),
+    )
+]
+QUARTERLY = Answer(
+    "Q",
+    "Le chiffre d'affaires d'AMD au 2e trimestre 2022 est de 6 550 millions [AMD, 2022, p. 4].",
+    "simple",
+    (Citation("AMD", 2022, 4, "AMD_2022Q2_10Q"),),
+)
+
+
+def test_the_document_type_filter_is_sent_with_the_question(api):
+    """Le filtre « type de document » filtre vraiment : il part avec la question."""
+    api.companies, api.answer = WITH_QUARTERLY, QUARTERLY
+    at = start()
+    at.selectbox(key="w_company").select("AMD").run()
+    at.selectbox(key="w_doc_type").select("10-Q").run()
+    assert at.selectbox(key="w_year").options == ["Toutes les années", "2022"]
+    ask_from_home(at, "Quel est le chiffre d'affaires ?")
+    assert api.asked == [("Quel est le chiffre d'affaires ?", "AMD", None)]
+    assert api.doc_types == ["10-Q"]
+    assert "AMD · 10-Q" in [c.value for c in at.caption]  # rappelé sous la question
+    panel = " ".join(html.unescape(block) for block in html_blocks(at))
+    assert "10-Q · T2" in panel  # la fiche du document dit le trimestre
+
+    at.chat_input[0].set_value("Et le résultat net ?").run()
+    assert api.doc_types == ["10-Q", "10-Q"]  # la question de suivi garde le filtre
+
+
+def test_an_example_and_a_follow_up_search_every_type_of_document(api):
+    api.companies = WITH_QUARTERLY
+    at = start()
+    at.selectbox(key="w_doc_type").select("10-Q").run()
+    at.button(key="example_simple").click().run()
+    assert api.doc_types == [None]
+    assert at.session_state["filters"]["doc_type"] is None  # le filtre affiché suit
+    at.button(key=keys(at, "followup_")[0]).click().run()
+    assert api.doc_types == [None, None]
+
+
+def test_retrying_keeps_the_document_type_of_the_question(api):
+    api.companies, api.answer = WITH_QUARTERLY, INDEX_MISSING
+    at = start()
+    at.selectbox(key="w_doc_type").select("10-Q").run()
+    ask_from_home(at)
+    api.answer = QUARTERLY
+    at.button(key="retry_1").click().run()
+    assert api.doc_types == ["10-Q", "10-Q"]
 
 
 def test_an_example_asks_its_question_and_sets_its_filters(api):
@@ -255,7 +315,7 @@ def test_the_comparison_example_does_not_filter_on_a_year(api):
     at.button(key="example_comparaison").click().run()
     [(question, company, year)] = api.asked
     assert (company, year) == ("3M", None)
-    assert "2018" in question and "2022" in question
+    assert "FY2018" in question and "FY2022" in question  # années écrites comme FinanceBench
 
 
 def test_the_answer_shows_figures_and_a_button_per_citation(api):
@@ -288,10 +348,73 @@ def test_a_comparison_shows_the_two_values_and_the_delta_as_metrics(api):
     at = start()
     ask_from_home(at)
     first, second = at.metric
-    assert (first.label, first.value) == ("2017", f"31{NBSP}657")
-    assert (second.label, second.value) == ("2018", f"32{NBSP}765")
-    assert second.delta == f"+1{NBSP}108 (+3,5{NBSP}%)"
+    assert (first.label, first.value) == ("2017", f"31{NBSP}657{NBSP}M$")
+    assert (second.label, second.value) == ("2018", f"32{NBSP}765{NBSP}M$")
+    assert second.delta == f"+1{NBSP}108{NBSP}M$ (+3,5{NBSP}%)"
+    assert "3M · total revenue · en millions de dollars" in [c.value for c in at.caption]
     assert api.pages == [("3M_2017_10K", 40, ["31,657"])]
+
+
+def comparison_of(metric, unit, first, second, cite_a=CITE_2017, cite_b=CITE_2018):
+    """Une comparaison 2017 -> 2018 comme celle de l'agent, dans l'unité donnée."""
+    delta = second - first
+    return Answer(
+        "Q",
+        f"{metric} de 3M : écart {delta}.",
+        "comparaison",
+        tuple(dict.fromkeys((cite_a, cite_b))),
+        Comparison(
+            "3M",
+            metric,
+            MetricValue("3M", 2017, metric, first, unit, cite_a),
+            MetricValue("3M", 2018, metric, second, unit, cite_b),
+            delta,
+            delta / first * 100,
+        ),
+    )
+
+
+def test_a_comparison_per_share_is_shown_in_dollars_not_in_millions(api):
+    """Un bénéfice par action de 8,89 $ ne s'affiche pas « 9 M$ »."""
+    api.answer = comparison_of("diluted EPS", "USD per share", 7.93, 8.89)
+    at = start()
+    ask_from_home(at)
+    first, second = at.metric
+    assert (first.value, second.value) == (f"7,93{NBSP}$", f"8,89{NBSP}$")
+    assert second.delta == f"+0,96{NBSP}$ (+12,1{NBSP}%)"
+    assert "3M · diluted EPS · en dollars par action" in [c.value for c in at.caption]
+    assert api.pages == [("3M_2017_10K", 40, ["7.93"])]  # le chiffre du rapport, à surligner
+
+
+def test_a_comparison_of_percentages_gives_the_gap_in_points(api):
+    """Une marge qui passe de 21,4 % à 23,9 % gagne 2,5 points, pas « 11,7 % »."""
+    api.answer = comparison_of("operating margin", "%", 21.4, 23.9)
+    at = start()
+    ask_from_home(at)
+    first, second = at.metric
+    assert (first.value, second.value) == (f"21,4{NBSP}%", f"23,9{NBSP}%")
+    assert second.delta == f"+2,5{NBSP}pts"
+    assert "3M · operating margin · en pourcentage" in [c.value for c in at.caption]
+
+
+def test_an_unknown_unit_is_shown_as_the_agent_wrote_it(api):
+    api.answer = comparison_of("stores", "stores", 100.0, 120.0)
+    at = start()
+    ask_from_home(at)
+    assert [m.value for m in at.metric] == [f"100{NBSP}stores", f"120{NBSP}stores"]
+    assert not at.exception
+
+
+def test_two_years_read_on_the_same_page_give_one_citation_and_both_figures(api):
+    """2017 lu dans le 10-K 2018 : une seule citation, les deux valeurs surlignées sur sa page."""
+    api.answer = comparison_of("total revenue", "USD millions", 31657.0, 32765.0, CITE_2018)
+    at = start()
+    ask_from_home(at)
+    assert [b.label for b in at.button if (b.key or "").startswith("cite_")] == [
+        "[3M, 2018, p. 42]"
+    ]
+    assert [m.label for m in at.metric] == ["2017", "2018"]  # l'exercice, pas l'année du rapport
+    assert api.pages == [("3M_2018_10K", 42, ["31,657", "32,765"])]
 
 
 def test_a_comparison_highlights_the_exact_values_not_figures_guessed_from_the_text(api):

@@ -28,6 +28,7 @@ class ChatMessage:
     text: str = ""  # la question posée (utilisateur)
     company: str | None = None  # filtres appliqués à cette question (utilisateur)
     year: int | None = None
+    doc_type: str | None = None
     answer: Answer | None = None  # la réponse de l'agent (assistant)...
     error: ApiError | None = None  # ...ou l'erreur rencontrée
     figures: dict[tuple[str, int, int], tuple[str, ...]] = field(
@@ -72,7 +73,11 @@ def selected() -> Selection | None:
 
 
 def queue_question(
-    question: str, company: str | None, year: int | None, retry: bool = False
+    question: str,
+    company: str | None,
+    year: int | None,
+    doc_type: str | None = None,
+    retry: bool = False,
 ) -> None:
     """Met une question en attente : la page Conversation la pose à l'agent.
 
@@ -82,6 +87,7 @@ def queue_question(
         "question": question,
         "company": company,
         "year": year,
+        "doc_type": doc_type,
         "retry": retry,
         "shown": False,  # la question de l'utilisateur est-elle déjà dans l'historique ?
     }
@@ -98,18 +104,26 @@ def clear_pending() -> None:
     st.session_state[PENDING] = None
 
 
-def add_question(question: str, company: str | None, year: int | None) -> None:
-    messages().append(ChatMessage("user", question, company, year))
+def add_question(
+    question: str, company: str | None, year: int | None, doc_type: str | None = None
+) -> None:
+    messages().append(ChatMessage("user", question, company, year, doc_type))
 
 
 def _figures(answer: Answer) -> dict[tuple[str, int, int], tuple[str, ...]]:
-    """Chiffres à surligner par citation : ceux du texte, ou la valeur exacte d'une comparaison."""
+    """Chiffres à surligner par citation : ceux du texte, ou les valeurs exactes d'une
+    comparaison. Deux exercices lus sur la même page (2017 dans le 10-K 2018) : les deux valeurs
+    sont surlignées sur cette page."""
     figures = figures_by_citation(answer.answer)
     if answer.comparison:
+        exact: dict[tuple[str, int, int], tuple[str, ...]] = {}
         for value in (answer.comparison.year_a, answer.comparison.year_b):
             cite = value.citation
             key = (company_key(cite.company), cite.year, cite.page)
-            figures[key] = (value_to_pdf_figure(value.value),)
+            figure = value_to_pdf_figure(value.value, value.unit)
+            if figure not in exact.get(key, ()):
+                exact[key] = (*exact.get(key, ()), figure)
+        figures.update(exact)
     return figures
 
 

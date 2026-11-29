@@ -19,8 +19,8 @@ STEPS = (
     (
         "01",
         "Recherche hybride",
-        "BM25 pour les termes exacts, vecteurs pour le sens, fusion RRF. La société et l'année "
-        "filtrent avant la recherche.",
+        "BM25 pour les termes exacts, vecteurs pour le sens, fusion RRF. La société, l'année et "
+        "le type de document filtrent avant la recherche.",
     ),
     (
         "02",
@@ -37,8 +37,10 @@ STEPS = (
 )
 
 
-def _go_to_conversation(question: str, company: str | None, year: int | None) -> None:
-    state.queue_question(question, company, year)
+def _go_to_conversation(
+    question: str, company: str | None, year: int | None, doc_type: str | None = None
+) -> None:
+    state.queue_question(question, company, year, doc_type)
     st.switch_page(st.session_state[state.PAGES]["conversation"])
 
 
@@ -64,7 +66,9 @@ def render() -> None:
     if submitted:
         if question.strip():
             filters = state.filters()
-            _go_to_conversation(question.strip(), filters["company"], filters["year"])
+            _go_to_conversation(
+                question.strip(), filters["company"], filters["year"], filters["doc_type"]
+            )
         else:
             st.warning("Saisissez une question.")
 

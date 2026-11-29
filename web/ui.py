@@ -18,8 +18,15 @@ import api_client
 import state
 import streamlit as st
 import suggestions
-from api_client import Answer, ApiError, Company, Comparison, Health
-from formatting import NBSP, company_key, format_delta, format_number
+from api_client import Answer, ApiError, Company, Comparison, Document, Health
+from formatting import (
+    NBSP,
+    company_key,
+    format_amount,
+    format_delta,
+    format_number,
+    unit_label,
+)
 
 logger = logging.getLogger("fri.web")
 
@@ -346,8 +353,8 @@ def render_filters(companies: list[Company]) -> None:
         types,
         key="w_doc_type",
         format_func=lambda v: v or "Tous les types",
-        help="Restreint les années proposées. La recherche porte sur tous les rapports de la "
-        "société et de l'année choisies.",
+        help="Limite la recherche aux rapports de ce type : 10-K (rapport annuel) ou 10-Q "
+        "(rapport trimestriel).",
         **callback,
     )
     right.selectbox(
@@ -409,18 +416,29 @@ def render_citations(message_index: int, answer: Answer) -> None:
 
 
 def render_comparison(comparison: Comparison) -> None:
-    """Les deux valeurs et l'écart, avec `st.metric`."""
+    """Les deux valeurs et l'écart, avec `st.metric`, dans l'unité de la métrique (millions de
+    dollars, dollars par action, pourcentage...)."""
     first, second = comparison.year_a, comparison.year_b
-    st.caption(f"{comparison.company} · {comparison.metric} · {second.unit}")
+    unit = second.unit
+    st.caption(" · ".join(filter(None, (comparison.company, comparison.metric, unit_label(unit)))))
     left, right = st.columns(2)
-    left.metric(str(first.year), format_number(first.value), border=True)
+    left.metric(str(first.year), format_amount(first.value, first.unit), border=True)
     right.metric(
         str(second.year),
-        format_number(second.value),
-        delta=format_delta(comparison.delta, comparison.pct_change),
+        format_amount(second.value, unit),
+        delta=format_delta(comparison.delta, comparison.pct_change, unit),
         delta_color="off",
         border=True,
     )
+
+
+def _doc_type_label(document: Document | None) -> str:
+    """« 10-K », ou « 10-Q · T2 » pour un rapport trimestriel dont on connaît le trimestre."""
+    if document is None:
+        return "inconnu"
+    if document.quarter:
+        return f"{document.doc_type} · T{document.quarter}"
+    return document.doc_type
 
 
 @st.dialog("Page du rapport", width="large")
@@ -456,7 +474,7 @@ def render_pdf_panel(companies: list[Company]) -> None:
         rows = {
             "Société": selection.company,
             "Année": str(selection.year),
-            "Type": document.doc_type if document else "inconnu",
+            "Type": _doc_type_label(document),
             "Page": str(selection.page),
         }
         if selection.figures:

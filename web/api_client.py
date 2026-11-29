@@ -104,17 +104,20 @@ class Answer:
     question: str
     answer: str
     route: str | None
-    citations: tuple[Citation, ...]
+    citations: tuple[Citation, ...]  # sans doublon
     comparison: Comparison | None = None
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Answer:
         comparison = data.get("comparison")
+        # Une comparaison peut lire ses deux exercices sur la même page (le 10-K 2018 donne
+        # aussi 2017) : l'agent renvoie alors deux fois la même citation, on en garde une.
+        citations = dict.fromkeys(Citation.from_json(c) for c in data.get("citations") or [])
         return cls(
             data["question"],
             data["answer"],
             data.get("route"),
-            tuple(Citation.from_json(c) for c in data.get("citations") or []),
+            tuple(citations),
             Comparison.from_json(comparison) if comparison else None,
         )
 
@@ -125,10 +128,17 @@ class Document:
     company: str
     year: int
     doc_type: str  # 10-K, 10-Q, 8-K, earnings, other
+    quarter: int | None = None  # trimestre d'un 10-Q
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Document:
-        return cls(data["doc_name"], data["company"], int(data["year"]), data["doc_type"])
+        return cls(
+            data["doc_name"],
+            data["company"],
+            int(data["year"]),
+            data["doc_type"],
+            data.get("quarter"),
+        )
 
 
 @dataclass(frozen=True)
@@ -202,6 +212,7 @@ _VALIDATION_MESSAGES = {
     "question": "La question doit contenir entre 1 et 2000 caractères.",
     "year": "L'année doit être comprise entre 1990 et 2100.",
     "company": "Le nom de la société est trop long (100 caractères au maximum).",
+    "doc_type": "Le type de document est inconnu (10-K, 10-Q, 8-K, earnings ou other).",
     "page": "Le numéro de page doit être un entier supérieur ou égal à 1.",
     "highlight": "Le texte à surligner est trop long.",
     "doc_name": "Le nom du document est invalide.",
@@ -324,9 +335,14 @@ def _parsed(response: requests.Response, build: Any) -> Any:
 # --------------------------------------------------------------------------- #
 
 
-def ask(question: str, company: str | None = None, year: int | None = None) -> Answer:
-    """Pose une question à l'agent (POST /ask)."""
-    payload = {"question": question, "company": company, "year": year}
+def ask(
+    question: str,
+    company: str | None = None,
+    year: int | None = None,
+    doc_type: str | None = None,
+) -> Answer:
+    """Pose une question à l'agent (POST /ask), filtrée par société, année et type de document."""
+    payload = {"question": question, "company": company, "year": year, "doc_type": doc_type}
     response = _request("POST", "/ask", timeout=ASK_TIMEOUT, json=payload)
     return _parsed(response, Answer.from_json)
 

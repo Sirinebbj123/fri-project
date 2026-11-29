@@ -23,7 +23,9 @@ EMPTY = (
 def _ask(pending: dict) -> Answer | ApiError:
     """La réponse de l'agent, ou l'erreur à montrer. Ne lève jamais d'erreur ordinaire."""
     try:
-        return api_client.ask(pending["question"], pending["company"], pending["year"])
+        return api_client.ask(
+            pending["question"], pending["company"], pending["year"], pending.get("doc_type")
+        )
     except ApiError as error:
         return error
     except Exception:  # l'interface ne doit jamais planter, quoi qu'il arrive
@@ -52,7 +54,7 @@ def _retry(index: int) -> None:
     messages = state.messages()
     asked = messages[index - 1]
     del messages[index:]
-    state.queue_question(asked.text, asked.company, asked.year, retry=True)
+    state.queue_question(asked.text, asked.company, asked.year, asked.doc_type, retry=True)
 
 
 def _ask_follow_up(suggestion: suggestions.Suggestion, companies: list) -> None:
@@ -68,8 +70,13 @@ def _render_message(index: int, message: state.ChatMessage, last: bool) -> None:
     if message.role == "user":
         with st.chat_message("user"):
             st.markdown(plain_markdown(message.text))
-            if message.company or message.year:
-                st.caption(ui.describe_filters({"company": message.company, "year": message.year}))
+            applied = {
+                "company": message.company,
+                "year": message.year,
+                "doc_type": message.doc_type,
+            }
+            if any(applied.values()):
+                st.caption(ui.describe_filters(applied))
     elif message.error is not None:
         with st.chat_message("assistant"):
             ui.show_api_error(message.error)
@@ -116,7 +123,9 @@ def render() -> None:
     if pending and not pending["shown"]:
         pending["shown"] = True
         if not pending["retry"]:
-            state.add_question(pending["question"], pending["company"], pending["year"])
+            state.add_question(
+                pending["question"], pending["company"], pending["year"], pending.get("doc_type")
+            )
 
     left, right = st.columns([5, 4], gap="large")
     with right:  # d'abord : la page du rapport reste affichée pendant que l'agent travaille
@@ -131,5 +140,7 @@ def render() -> None:
     question = st.chat_input("Posez une question de suivi...", max_chars=2000)
     if question and question.strip():
         filters = state.filters()
-        state.queue_question(question.strip(), filters["company"], filters["year"])
+        state.queue_question(
+            question.strip(), filters["company"], filters["year"], filters["doc_type"]
+        )
         st.rerun()
