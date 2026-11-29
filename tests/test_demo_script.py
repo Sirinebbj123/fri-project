@@ -265,7 +265,18 @@ def test_the_check_mode_starts_the_whole_demo_and_every_check_passes(tmp_path):
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "Tout fonctionne." in result.stdout
-    for name in ("/health", "question simple", "calcul", "comparaison", "page du PDF", "Interface"):
+    names = (
+        "/health",
+        "question simple",
+        "calcul",
+        "comparaison",
+        "rapport suivant",
+        "par action",
+        "type de document",
+        "page du PDF",
+        "Interface",
+    )
+    for name in names:
         assert any(
             line.strip().startswith("OK") and name in line for line in result.stdout.splitlines()
         ), output

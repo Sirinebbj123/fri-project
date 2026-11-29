@@ -7,19 +7,22 @@ on peut aussi la lancer seule :
 
 Ce qui est simulé (aucune clé API, aucun index, aucun réseau) :
 
-- des **rapports PDF générés** : les états financiers de 3M, AMD et Apple, deux années chacun.
-  Les chiffres sont ceux des rapports annuels, la mise en page est simplifiée, et chaque page
-  porte la mention « page générée pour la démonstration » ;
+- des **rapports PDF générés** : les états financiers de 3M, AMD et Apple, deux rapports annuels
+  (10-K) chacun, et un rapport trimestriel (10-Q) d'AMD. Les chiffres sont ceux des rapports,
+  la mise en page est simplifiée, et chaque page porte la mention « page générée pour la
+  démonstration » ;
 - un `manifest.json`, comme celui de l'indexeur, pour `/companies`, `/page` et `/health` ;
 - un retriever en mémoire dont les passages sont écrits à partir des mêmes lignes que les PDF :
-  le chiffre d'un passage se trouve toujours sur la page citée ;
+  le chiffre d'un passage se trouve toujours sur la page citée. Un passage d'un rapport annuel
+  donne aussi les exercices précédents de la ligne, comme le tableau : `compare_years` peut
+  donc lire 2016 dans le rapport 2017 ;
 - un **faux modèle de chat** (`DemoChatModel`) qui lit les passages du prompt et rédige la
   réponse avec des gabarits.
 
 Le vrai graphe LangGraph tourne, avec ses vraies routes (simple, calcul, comparaison) et le vrai
 outil `compare_years`. Seul le modèle de langage est simulé. Il ne comprend que ces rapports et
 quelques métriques (chiffre d'affaires, résultat d'exploitation, résultat net, dépenses
-d'investissement, trois ratios) : ce n'est pas un assistant.
+d'investissement, bénéfice par action, trois ratios) : ce n'est pas un assistant.
 
 Pour ajouter une société, il suffit d'ajouter un `Report` à `REPORTS` : les PDF, les passages et
 le manifeste en sortent tout seuls.
@@ -41,9 +44,10 @@ from langchain_core.messages import AIMessage
 
 from fri import config
 from fri.agent.graph import build_graph, find_years
+from fri.agent.metrics import PER_SHARE, USD_MILLIONS
 from fri.api import main, pdf_pages
 from fri.ingestion.indexer import INDEX_VERSION, MANIFEST
-from fri.ingestion.metadata import company_key, parse_doc_name
+from fri.ingestion.metadata import company_key, parse_doc_info
 from fri.mcp_server import tools
 from fri.mcp_server.demo import InMemoryRetriever
 from fri.schemas import Chunk, ChunkMetadata
@@ -59,7 +63,7 @@ FOOTER = "Page générée pour la démonstration (mise en page simplifiée, ce n
 # Les rapports : des états financiers, d'où sortent à la fois les PDF et les passages
 # --------------------------------------------------------------------------- #
 
-KINDS = ("revenue", "op_income", "net_income", "capex")
+KINDS = ("revenue", "op_income", "net_income", "capex", "eps")
 
 
 @dataclass(frozen=True)
@@ -70,12 +74,12 @@ class Row:
     values: tuple[str, ...] = ()
     bold: bool = False
     indent: int = 0
-    kind: str | None = None  # revenue | op_income | net_income | capex
+    kind: str | None = None  # l'un des KINDS
 
     @property
     def amount(self) -> str:
         """Le montant de la première colonne, comme sur la page : « $ 5,349 » -> « 5,349 »."""
-        return self.values[0].replace("$", "").replace(" ", "").strip("()")
+        return _cell(self.values[0])
 
 
 def rows(table: str) -> tuple[Row, ...]:
@@ -108,7 +112,7 @@ class Statement:
     page: int
     title: str
     subtitle: str
-    years: tuple[str, ...]
+    years: tuple[str, ...]  # en-têtes des colonnes : « 2018 », ou une date pour un trimestre
     rows: tuple[Row, ...]
 
 
@@ -124,8 +128,9 @@ class Report:
 INCOME = "Consolidated Statement of Income"
 OPERATIONS = "Consolidated Statements of Operations"
 CASH = "Consolidated Statement of Cash Flows"
-DECEMBER = "Years ended December 31 (Millions)"
-SEPTEMBER = "Years ended September (In millions)"
+DECEMBER = "Years ended December 31 (Millions, except per share amounts)"
+SEPTEMBER = "Years ended September (In millions, except per share amounts)"
+QUARTER = "Three months ended (In millions, except per share amounts)"
 
 REPORTS: tuple[Report, ...] = (
     Report(
@@ -144,6 +149,7 @@ Net sales                      | $31,657 | $30,109 | $30,274 | bold revenue
   Cost of sales                | 16,055  | 15,118  | 15,383  |
 Operating income               | 7,692   | 7,027   | 6,946   | bold op_income
 Net income attributable to 3M  | $ 4,858 | $ 5,050 | $ 4,833 | bold net_income
+Earnings per share - diluted   | $ 7.93  | $ 8.16  | $ 7.58  | eps
 """),
             ),
             Statement(
@@ -179,6 +185,7 @@ Operating expenses                                  |         |         |       
 Total operating expenses                            | 25,558  | 23,965  | 23,082  | bold
 Operating income                                    | 7,207   | 7,692   | 7,027   | bold op_income
 Net income attributable to 3M                       | $ 5,349 | $ 4,858 | $ 5,050 | bold net_income
+Earnings per share - diluted                        | $ 8.89  | $ 7.93  | $ 8.16  | eps
 """),
             ),
             Statement(
@@ -211,6 +218,7 @@ Cash flows from investing activities                |         |         |       
 Net revenue       | $16,434 | $9,763  | $6,731 | bold revenue
 Operating income  | 3,648   | 1,369   | 631    | bold op_income
 Net income        | $ 3,162 | $ 2,490 | $ 341  | bold net_income
+Earnings per share - diluted | $ 2.57 | $ 2.06 | $ 0.30 | eps
 """),
             ),
             Statement(
@@ -239,6 +247,7 @@ Purchases of property and equipment | (301) | (294) | (217) | capex
 Net revenue       | $23,601 | $16,434 | $9,763  | bold revenue
 Operating income  | 1,264   | 3,648   | 1,369   | bold op_income
 Net income        | $ 1,320 | $ 3,162 | $ 2,490 | bold net_income
+Earnings per share - diluted | $ 0.84 | $ 2.57 | $ 2.06 | eps
 """),
             ),
             Statement(
@@ -248,6 +257,26 @@ Net income        | $ 1,320 | $ 3,162 | $ 2,490 | bold net_income
                 ("2022", "2021", "2020"),
                 rows("""
 Purchases of property and equipment | (450) | (301) | (294) | capex
+"""),
+            ),
+        ),
+    ),
+    Report(  # un rapport trimestriel : c'est lui que le filtre « type de document » isole
+        "AMD_2022Q2_10Q",
+        "AMD",
+        "Advanced Micro Devices, Inc.",
+        44,
+        (
+            Statement(
+                4,
+                "Condensed Consolidated Statements of Operations",
+                QUARTER,
+                ("Jun 25, 2022", "Jun 26, 2021"),
+                rows("""
+Net revenue       | $6,550 | $3,850 | bold revenue
+Operating income  | 526    | 831    | bold op_income
+Net income        | $ 447  | $ 710  | bold net_income
+Earnings per share - diluted | $ 0.27 | $ 0.58 | eps
 """),
             ),
         ),
@@ -267,6 +296,7 @@ Purchases of property and equipment | (450) | (301) | (294) | capex
 Total net sales   | $365,817 | $274,515 | $260,174 | bold revenue
 Operating income  | 108,949  | 66,288   | 63,930   | bold op_income
 Net income        | $ 94,680 | $ 57,411 | $ 55,256 | bold net_income
+Earnings per share - diluted | $ 5.61 | $ 3.28 | $ 2.97 | eps
 """),
             ),
             Statement(
@@ -295,6 +325,7 @@ Payments for acquisition of property, plant and equipment | (11,085) | (7,309) |
 Total net sales   | $394,328 | $365,817 | $274,515 | bold revenue
 Operating income  | 119,437  | 108,949  | 66,288   | bold op_income
 Net income        | $ 99,803 | $ 94,680 | $ 57,411 | bold net_income
+Earnings per share - diluted | $ 6.11 | $ 5.61 | $ 3.28 | eps
 """),
             ),
             Statement(
@@ -369,35 +400,63 @@ def write_pdf(path: Path, report: Report) -> None:
 # --------------------------------------------------------------------------- #
 
 _SENTENCES = {
-    "revenue": "{label}: total revenue for {name} in {year} was ${amount} million.",
-    "op_income": "Operating income for {name} in {year} was ${amount} million.",
-    "net_income": "Net income attributable to {name} in {year} was ${amount} million.",
+    "revenue": "{label}: total revenue for {name} {period} was {amount}{previous}.",
+    "op_income": "Operating income for {name} {period} was {amount}{previous}.",
+    "net_income": "Net income attributable to {name} {period} was {amount}{previous}.",
     "capex": "Capital expenditures (purchases of property, plant and equipment) for {name} "
-    "in {year} were ${amount} million.",
+    "{period} were {amount}{previous}.",
+    "eps": "Diluted earnings per share for {name} {period} were {amount}{previous}.",
 }
+_ORDINALS = {1: "first", 2: "second", 3: "third", 4: "fourth"}
+
+
+def _cell(value: str) -> str:
+    """Le montant d'une cellule, comme sur la page : « $ 5,349 » ou « (1,577) » -> « 5,349 »."""
+    return value.replace("$", "").replace(" ", "").strip("()")
+
+
+def _money(kind: str, number: str) -> str:
+    """« $32,765 million », ou « $8.89 per share » pour un bénéfice par action."""
+    return f"${number} per share" if kind == "eps" else f"${number} million"
 
 
 def demo_chunks() -> list[Chunk]:
     """Un passage par ligne marquée des états financiers, avec la page où elle est imprimée.
 
     Le montant du passage est celui de la page : on peut donc toujours le surligner dessus.
+    Un rapport annuel donne aussi les colonnes des exercices précédents, entre parenthèses
+    (« (2017: $31,657 million; 2016: ...) ») : ces montants sont sur la même page.
     """
     chunks: list[Chunk] = []
     for report in REPORTS:
-        company, year, doc_type = parse_doc_name(report.doc_name)
+        info = parse_doc_info(report.doc_name)
+        if info.quarter:
+            period = f"in the {_ORDINALS[info.quarter]} quarter of {info.year}"
+        else:
+            period = f"in {info.year}"
         for statement in report.statements:
             meta = ChunkMetadata(
-                company=company,
-                year=year,
-                doc_type=doc_type,
+                company=info.company,
+                year=info.year,
+                quarter=info.quarter,
+                doc_type=info.doc_type,
                 doc_name=report.doc_name,
                 page=statement.page,
             )
             for row in statement.rows:
                 if row.kind is None:
                     continue
+                earlier = [
+                    f"{year}: {_money(row.kind, _cell(value))}"
+                    for year, value in zip(statement.years[1:], row.values[1:], strict=False)
+                    if not info.quarter
+                ]
                 text = _SENTENCES[row.kind].format(
-                    label=row.label, name=report.name, year=year, amount=row.amount
+                    label=row.label,
+                    name=report.name,
+                    period=period,
+                    amount=_money(row.kind, row.amount),
+                    previous=f" ({'; '.join(earlier)})" if earlier else "",
                 )
                 chunk_id = f"{report.doc_name}-p{statement.page}-{row.kind}"
                 chunks.append(Chunk(id=chunk_id, text=text, metadata=meta))
@@ -425,22 +484,27 @@ _PASSAGE = re.compile(
     r"(?P<text>.*?)(?=\n\nPassage \d+ \[|\n\n(?:Question|Trouve)|\Z)",
     re.S,
 )
-_AMOUNT = re.compile(r"\$(?P<number>\d[\d,]*(?:\.\d+)?) million")
+_AMOUNT = re.compile(r"\$(?P<number>\d[\d,]*(?:\.\d+)?) (?P<unit>million|per share)")
+_EARLIER = re.compile(r"(?P<year>\d{4}): \$(?P<number>\d[\d,]*(?:\.\d+)?)")  # « 2017: $31,657 »
+_QUARTER = re.compile(r"in the (?P<rank>first|second|third|fourth) quarter of")
+_QUARTERS_FR = {"first": "1er", "second": "2e", "third": "3e", "fourth": "4e"}
+_ASKS_QUARTER = re.compile(r"trimestr|quarter|\bQ[1-4]\b", re.IGNORECASE)
 _ASKED = re.compile(r"Question : (?P<question>.*?)\n\nRéponse \(en citant", re.S)
 _COMPARE_ASKED = re.compile(r"Question : (?P<question>.*?)\n\nDonne la société", re.S)
 _METRIC_ASKED = re.compile(r"«\s*(?P<metric>.+?)\s*»\s*pour")
+_METRIC_YEAR = re.compile(r"sur l'exercice (?P<year>\d{4})")  # METRIC_PROMPT
 
 UNSUPPORTED = (
     "Mode démonstration : ce modèle simulé ne sait répondre qu'aux questions sur le chiffre "
-    "d'affaires, le résultat d'exploitation, le résultat net, les dépenses d'investissement "
-    "et les marges de 3M, AMD et Apple."
+    "d'affaires, le résultat d'exploitation, le résultat net, les dépenses d'investissement, "
+    "le bénéfice par action et les marges de 3M, AMD et Apple."
 )
 NOT_FOUND = "Je n'ai pas trouvé cette valeur dans les passages fournis."
 
 
 @dataclass(frozen=True)
 class Metric:
-    key: str  # revenue | op_income | net_income | capex
+    key: str  # l'un des KINDS
     english: str  # le terme du rapport, donné à l'outil compare_years
     title: str  # « Chiffre d'affaires »
     phrase: str  # « le chiffre d'affaires »
@@ -492,6 +556,15 @@ METRICS: dict[str, Metric] = {
             _pattern(r"dépenses d.investissement|capital expenditure|capex"),
             _pattern(r"capital expenditures"),
         ),
+        Metric(
+            "eps",
+            "diluted earnings per share",
+            "Bénéfice par action dilué",
+            "le bénéfice par action dilué",
+            "est",
+            _pattern(r"bénéfice par action|\bbpa\b|earnings per share|\beps\b"),
+            _pattern(r"earnings per share"),
+        ),
     )
 }
 
@@ -501,7 +574,7 @@ class Ratio:
     pattern: re.Pattern[str]
     numerator: str
     denominator: str
-    result: str  # {de} = « de 3M » ou « d'AMD »
+    result: str  # {de} = « de 3M » ou « d'AMD » ; {period} = « en 2018 »
 
 
 RATIOS = (
@@ -509,13 +582,13 @@ RATIOS = (
         _pattern(r"marge op[ée]rationnelle|operating margin|marge d.exploitation"),
         "op_income",
         "revenue",
-        "la marge opérationnelle {de} en {year} est de {pct}.",
+        "la marge opérationnelle {de} {period} est de {pct}.",
     ),
     Ratio(
         _pattern(r"marge nette|net (?:profit )?margin"),
         "net_income",
         "revenue",
-        "la marge nette {de} en {year} est de {pct}.",
+        "la marge nette {de} {period} est de {pct}.",
     ),
     Ratio(
         # les dépenses d'investissement ET un mot de ratio, dans n'importe quel ordre
@@ -524,8 +597,7 @@ RATIOS = (
         ),
         "capex",
         "revenue",
-        "les dépenses d'investissement {de} en {year} représentent {pct} de son chiffre "
-        "d'affaires.",
+        "les dépenses d'investissement {de} {period} représentent {pct} de son chiffre d'affaires.",
     ),
 )
 
@@ -543,8 +615,46 @@ class Passage:
 
     @property
     def amount(self) -> float | None:
+        """Le montant de l'exercice (ou du trimestre) du rapport : le premier du passage."""
         found = _AMOUNT.search(self.text)
         return float(found["number"].replace(",", "")) if found else None
+
+    @property
+    def per_share(self) -> bool:
+        found = _AMOUNT.search(self.text)
+        return bool(found) and found["unit"] == "per share"
+
+    @property
+    def quarterly(self) -> bool:
+        return _QUARTER.search(self.text) is not None
+
+    @property
+    def period(self) -> str:
+        """« en 2018 », ou « au 2e trimestre 2022 » pour un rapport trimestriel."""
+        found = _QUARTER.search(self.text)
+        if found:
+            return f"au {_QUARTERS_FR[found['rank']]} trimestre {self.year}"
+        return f"en {self.year}"
+
+    def amount_for(self, year: int) -> float | None:
+        """Le montant de l'exercice `year` : celui du rapport, ou une colonne précédente.
+
+        Un trimestre n'est pas un exercice : un passage trimestriel ne donne rien.
+        """
+        if self.quarterly:
+            return None
+        if year == self.year:
+            return self.amount
+        for earlier in _EARLIER.finditer(self.text):
+            if int(earlier["year"]) == year:
+                return float(earlier["number"].replace(",", ""))
+        return None
+
+    def money(self, amount: float) -> str:
+        """« 32 765 millions de dollars », ou « 8,89 dollars par action »."""
+        if self.per_share:
+            return f"{_fr(amount, 2)} dollars par action"
+        return f"{_fr(amount)} millions de dollars"
 
 
 def _prompt_text(messages: Any) -> str:
@@ -590,19 +700,31 @@ def _compare_params(prompt: str) -> str:
 
 
 def _metric_value(prompt: str) -> str:
-    asked = _METRIC_ASKED.search(prompt)
+    """La valeur de la métrique pour l'exercice demandé, lue dans la colonne de cet exercice
+    (le rapport 2017 donne aussi 2016), avec son unité."""
+    asked, wanted = _METRIC_ASKED.search(prompt), _METRIC_YEAR.search(prompt)
     metric = _metric_in(asked["metric"]) if asked else None
-    value, number = None, 1
+    value, number, unit = None, 1, USD_MILLIONS
     for index, passage in enumerate(_passages(prompt), start=1):
-        if metric and metric.in_passage.search(passage.text) and passage.amount is not None:
-            value, number = passage.amount, index
+        if not metric or not metric.in_passage.search(passage.text):
+            continue
+        amount = passage.amount_for(int(wanted["year"])) if wanted else passage.amount
+        if amount is not None:
+            value, number = amount, index
+            unit = PER_SHARE if passage.per_share else USD_MILLIONS
             break
-    return json.dumps({"value": value, "unit": "USD millions", "passage": number})
+    return json.dumps({"value": value, "unit": unit, "passage": number})
 
 
 def _relevant(passages: list[Passage], question: str) -> list[Passage]:
-    """Les passages de la société et des années citées dans la question (s'il y en a)."""
+    """Les passages de la société et des années citées dans la question (s'il y en a).
+
+    Les passages trimestriels sont écartés, sauf si la question parle d'un trimestre ou s'il
+    n'y a qu'eux (filtre « 10-Q ») : un trimestre n'est pas l'exercice.
+    """
     company, years = _company_in(question), find_years(question)
+    if not _ASKS_QUARTER.search(question):
+        passages = [p for p in passages if not p.quarterly] or passages
     if company:
         same = [p for p in passages if company_key(p.company) == company_key(company)]
         passages = same or passages
@@ -634,22 +756,26 @@ def _lookup(passages: list[Passage], question: str) -> str:
         return NOT_FOUND
     passage, amount = found
     return (
-        f"{metric.phrase.capitalize()} {_de(passage.company)} en {passage.year} {metric.verb} "
-        f"de {_fr(amount)} millions de dollars {passage.cite}."
+        f"{metric.phrase.capitalize()} {_de(passage.company)} {passage.period} {metric.verb} "
+        f"de {passage.money(amount)} {passage.cite}."
     )
 
 
 def _calculation(passages: list[Passage], question: str) -> str:
     ratio = next((r for r in RATIOS if r.pattern.search(question)), None)
     if ratio is None:
-        return UNSUPPORTED
+        # « par action » est un mot de calcul pour le routeur, mais un bénéfice par action se lit.
+        asked = _metric_in(question)
+        return _lookup(passages, question) if asked and asked.key == "eps" else UNSUPPORTED
     top = _find(passages, ratio.numerator)
     bottom = _find(passages, ratio.denominator, like=top[0]) if top else None
     if top is None or bottom is None or not bottom[1]:
         return NOT_FOUND
     (top_passage, top_amount), (bottom_passage, bottom_amount) = top, bottom
     percent = f"{_fr(top_amount / bottom_amount * 100, 1)}{_NBSP}%"
-    result = ratio.result.format(de=_de(top_passage.company), year=top_passage.year, pct=percent)
+    result = ratio.result.format(
+        de=_de(top_passage.company), period=top_passage.period, pct=percent
+    )
     numerator, denominator = METRICS[ratio.numerator], METRICS[ratio.denominator]
     return (
         "Valeurs utilisées :\n"

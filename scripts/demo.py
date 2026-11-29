@@ -8,7 +8,8 @@
 
 Aucune clé API, aucun index, aucun réseau. C'est la vraie API (`fri.api.demo`) et la vraie
 interface (`web/app.py`) : seuls le modèle de langage (simulé) et les rapports (PDF générés
-pour 3M, AMD et Apple) sont fictifs. L'interface le dit dans sa barre latérale (« Mode démo »).
+pour 3M, AMD et Apple, dont un rapport trimestriel) sont fictifs. L'interface le dit dans sa
+barre latérale (« Mode démo »).
 Ctrl+C arrête tout.
 
 Le script n'utilise que la bibliothèque standard : il lance l'API et l'interface avec le même
@@ -263,8 +264,8 @@ def run_checks(api: str, web: str) -> list[tuple[str, bool, str]]:
         except Exception as error:  # on veut tout rapporter, pas planter au premier échec
             results.append((name, False, f"{type(error).__name__}: {error}"))
 
-    def ask(question: str, company: str, year: int | None) -> dict:
-        payload = {"question": question, "company": company, "year": year}
+    def ask(question: str, company: str, year: int | None, doc_type: str | None = None) -> dict:
+        payload = {"question": question, "company": company, "year": year, "doc_type": doc_type}
         code, body, _ = fetch(f"{api}/ask", payload, timeout=60)
         assert code == 200, f"HTTP {code}"
         return json.loads(body)
@@ -287,10 +288,33 @@ def run_checks(api: str, web: str) -> list[tuple[str, bool, str]]:
         return "22,0 %"
 
     def comparison() -> str:
-        question = "Comment le chiffre d'affaires de 3M a-t-il évolué entre 2017 et 2018 ?"
+        question = "Comment le chiffre d'affaires de 3M a-t-il évolué entre FY2017 et FY2018 ?"
         data = ask(question, "3M", None)
         assert data["route"] == "comparaison" and data["comparison"], data
-        return f"écart {data['comparison']['delta']:+.0f}"
+        return f"FY2017 -> FY2018 : écart {data['comparison']['delta']:+.0f} M$"
+
+    def next_report() -> str:
+        question = "Comment le chiffre d'affaires de 3M a-t-il évolué entre 2016 et 2017 ?"
+        first = (ask(question, "3M", None)["comparison"] or {}).get("year_a") or {}
+        cite = first.get("citation") or {}
+        assert (first.get("value"), cite.get("year")) == (30109, 2017), first
+        return f"2016 lu dans le rapport {cite['year']}, page {cite['page']}"
+
+    def per_share() -> str:
+        question = (
+            "Comment le bénéfice par action (diluted EPS) de 3M a-t-il évolué entre 2017 et 2018 ?"
+        )
+        second = (ask(question, "3M", None)["comparison"] or {}).get("year_b") or {}
+        assert (second.get("value"), second.get("unit")) == (8.89, "USD per share"), second
+        return "8,89 $ par action"
+
+    def doc_type() -> str:
+        question = "Quel est le chiffre d'affaires (total revenue) d'AMD en 2022 ?"
+        annual = ask(question, "AMD", 2022, "10-K")["citations"]
+        quarterly = ask(question, "AMD", 2022, "10-Q")["citations"]
+        names = [cite["doc_name"] for cite in (*annual, *quarterly)]
+        assert names == ["AMD_2022_10K", "AMD_2022Q2_10Q"], names
+        return "10-K et 10-Q séparés"
 
     def page() -> str:
         url = f"{api}/page?doc_name=3M_2018_10K&page=42&highlight=32,765"
@@ -320,6 +344,9 @@ def run_checks(api: str, web: str) -> list[tuple[str, bool, str]]:
     check("API : question simple", simple)
     check("API : calcul (marge)", calcul)
     check("API : comparaison", comparison)
+    check("API : année lue dans le rapport suivant", next_report)
+    check("API : unité (par action)", per_share)
+    check("API : filtre type de document", doc_type)
     check("API : page du PDF surlignée", page)
     check("Interface Streamlit", interface)
     return results
