@@ -30,8 +30,8 @@ La barre latérale affiche alors « Mode démo (LLM simulé) » (variable `FRI_D
 
 ## Les deux pages
 
-- **Accueil** : la question, les filtres (société, type de document, année, tirés de `GET /companies`), trois exemples (un par route de l'agent : simple, calcul, comparaison), la grille des sociétés indexées et le principe (recherche hybride, agent LangGraph, réponse citée).
-- **Conversation** : l'historique (`st.session_state`), pour chaque réponse la route en pastille, le texte avec ses chiffres surlignés, les citations `[Société, Année, p. X]` en boutons et, pour une comparaison, les deux valeurs et l'écart (`st.metric`). Un clic sur une citation affiche à droite la vraie page du PDF (`GET /page`) avec le ou les chiffres cités surlignés (une marge : les deux lignes), et les infos du document ; « Agrandir » l'ouvre en grand. Des questions de suivi sont proposées sous la dernière réponse.
+- **Accueil** : la question, les filtres (société, type de document, année, tirés de `GET /companies` et envoyés tous les trois à `POST /ask`), trois exemples (un par route de l'agent : simple, calcul, comparaison ; la comparaison écrit ses années « FY2017 », comme FinanceBench), la grille des sociétés indexées et le principe (recherche hybride, agent LangGraph, réponse citée).
+- **Conversation** : l'historique (`st.session_state`), pour chaque réponse la route en pastille, le texte avec ses chiffres surlignés, les citations `[Société, Année, p. X]` en boutons et, pour une comparaison, les deux valeurs et l'écart (`st.metric`) dans l'unité de la métrique (M$, dollars par action, %, écart en points entre deux pourcentages). Un clic sur une citation affiche à droite la vraie page du PDF (`GET /page`) avec le ou les chiffres cités surlignés (une marge : les deux lignes), et les infos du document ; « Agrandir » l'ouvre en grand. Des questions de suivi sont proposées sous la dernière réponse.
 
 « Nouvelle question » (barre latérale) efface la conversation et garde les filtres.
 
@@ -41,7 +41,7 @@ La barre latérale affiche alors « Mode démo (LLM simulé) » (variable `FRI_D
 |---|---|
 | `app.py` | point d'entrée : configuration, CSS, `st.navigation`, barre latérale |
 | `api_client.py` | client HTTP de l'API ; toute panne devient une `ApiError` avec un message en français et les commandes à lancer |
-| `formatting.py` | pur : chiffres et citations surlignés, chiffre à chercher dans le PDF, nombres à la française |
+| `formatting.py` | pur : chiffres et citations surlignés, chiffre à chercher dans le PDF, nombres à la française avec leur unité |
 | `suggestions.py` | pur : filtres liés, exemples, questions de suivi |
 | `state.py` | `st.session_state` : filtres, historique, question en attente, citation choisie |
 | `ui.py` | éléments partagés : CSS, badges, erreurs, filtres, citations, panneau du PDF |
@@ -58,6 +58,7 @@ La démonstration a ses propres tests : `tests/test_api_demo.py` (rapports gén�
 
 ## Limites
 
-- Le filtre « Type de document » restreint seulement les années proposées : l'API et l'agent filtrent la recherche par société et par année, pas par type.
-- Le chiffre surligné dans le PDF est celui qui précède la citation dans la réponse (ou la valeur exacte d'une comparaison). Si la page l'écrit autrement (milliards, parenthèses), la page s'affiche sans surlignage. Une page citée plusieurs fois (une marge) surligne chacun de ses chiffres.
+- Le filtre « Type de document » filtre la recherche (`doc_type` dans `POST /ask`) pour les questions posées à la main ; les exemples et les suggestions cherchent dans tous les types.
+- Pour une question simple ou un calcul, l'agent ne lit pas la société ni l'année dans la question : sans filtre, il cherche dans tout l'index. Les exemples et les suggestions posent donc leurs filtres.
+- Le chiffre surligné dans le PDF est celui qui précède la citation dans la réponse (ou la valeur exacte d'une comparaison). Si la page l'écrit autrement (un montant en milliards que l'agent a converti en millions), la page s'affiche sans surlignage. Une page citée plusieurs fois (une marge, ou deux exercices lus dans le même rapport) surligne chacun de ses chiffres.
 - Streamlit ne voit pas toujours les modifications de fichiers sur un dossier synchronisé (OneDrive) : relancer `streamlit run` après une modification du code.
