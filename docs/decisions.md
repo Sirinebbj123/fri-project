@@ -39,6 +39,7 @@
 | | Split train / test par société (30 % en test, graine 42), calculé sur les 150 questions | Le modèle fine-tuné ne voit jamais les rapports du test ; split stable quel que soit l'index |
 | | Fine-tuning sur le texte des pages de preuve FinanceBench, `MultipleNegativesRankingLoss` | Paires positives fiables sans annotation ; négatifs gratuits dans le paquet |
 
+ wahbi
 | 2026-11 | API : `POST /ask` appelle le graphe LangGraph, construit une seule fois (verrou) ; index, paquet ou clé du LLM absents = 503 qui dit quoi faire, jamais mis en cache | Les requêtes suivantes réessaient : inutile de relancer l'API après `python -m fri.ingestion.indexer` |
 | | `GET /health` répond toujours 200 (`ok` ou `degraded`) | Un index absent ne doit pas faire redémarrer un conteneur en boucle |
 | | `GET /companies` lit `manifest.json`, mis en cache tant que le fichier ne change pas | Un `--update` de l'index est vu sans redémarrer l'API |
@@ -65,3 +66,5 @@
 | | `GET /companies` renvoie le trimestre d'un 10-Q ; `web/formatting.company_key` ignore les formes juridiques comme le retrieval | Fiche du document « 10-Q · T2 » ; une seule règle pour rapprocher les noms de sociétés |
 | | Démonstration : un 10-Q (AMD, 2e trimestre 2022), une ligne « bénéfice par action », et les exercices précédents dans chaque passage annuel | Sans eux, ni le filtre par type, ni les unités, ni la lecture dans le rapport suivant ne se voient hors ligne ; `--check` les vérifie |
 | | Les contournements gardés : filtres société / année posés par les exemples et les suggestions, graphe construit une seule fois par l'API | L'agent ne lit toujours pas société et année dans la question pour les routes simple et calcul, et `fri.agent.graph.ask` reconstruit le graphe à chaque appel : rien à retirer côté API |
+
+ main
