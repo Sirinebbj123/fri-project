@@ -463,7 +463,11 @@ def test_page_rejects_invalid_parameters(client, site, params):
 
 
 def test_page_without_index_explains_how_to_build_it(client, tmp_path, monkeypatch):
-    monkeypatch.setattr(config,"settings",config.Settings(data_dir=tmp_path / "absent", index_dir=tmp_path / "absent" / "index"),)
+    monkeypatch.setattr(
+        config,
+        "settings",
+        config.Settings(data_dir=tmp_path / "absent", index_dir=tmp_path / "absent" / "index"),
+    )
     resp = get_page(client)
     assert resp.status_code == 503
     assert "python -m fri.ingestion.indexer" in resp.json()["detail"]
