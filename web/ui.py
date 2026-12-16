@@ -258,7 +258,40 @@ def render_sidebar(pages: dict) -> None:
         if st.button("Nouvelle question", type="primary", width="stretch", key="new_question"):
             state.reset_conversation()
             st.switch_page(pages["accueil"])
+        render_history(pages)
         st.html(_status_html(load_health(), demo=is_demo()))
+
+
+def render_history(pages: dict) -> None:
+    """Les conversations passées : un clic rouvre la conversation et ses réponses citées."""
+    conversations = state.history()
+    if not conversations:
+        return
+    st.caption("Historique")
+    current = state.current_conversation()
+    for conversation in conversations:
+        title, delete = st.columns([6, 1], gap="small", vertical_alignment="center")
+        if title.button(
+            conversation.title,
+            key=f"conversation_{conversation.id}",
+            type="tertiary",
+            width="stretch",
+            disabled=conversation.id == current,
+            help="Conversation ouverte" if conversation.id == current else None,
+        ):
+            state.open_conversation(conversation.id)
+            st.switch_page(pages["conversation"])
+        if delete.button(
+            ":material/delete:",
+            key=f"delete_conversation_{conversation.id}",
+            type="tertiary",
+            help="Supprimer cette conversation",
+        ):
+            was_open = conversation.id == current
+            state.delete_conversation(conversation.id)
+            if was_open:
+                st.switch_page(pages["accueil"])
+            st.rerun()
 
 
 def _count(value: int | None) -> str:

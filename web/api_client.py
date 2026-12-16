@@ -142,6 +142,35 @@ class Document:
 
 
 @dataclass(frozen=True)
+class Passage:
+    """Un passage trouvé par la recherche (GET /search)."""
+
+    doc_name: str
+    company: str
+    year: int
+    doc_type: str
+    page: int
+    text: str
+    score: float
+
+    @property
+    def label(self) -> str:
+        return f"[{self.company}, {self.year}, p. {self.page}]"
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Passage:
+        return cls(
+            data["doc_name"],
+            data["company"],
+            int(data["year"]),
+            data["doc_type"],
+            int(data["page"]),
+            data["text"],
+            float(data["score"]),
+        )
+
+
+@dataclass(frozen=True)
 class Company:
     company: str
     documents: tuple[Document, ...]
@@ -371,3 +400,30 @@ def page_image(doc_name: str, page: int, highlight: str | Sequence[str] | None =
     if not response.headers.get("content-type", "").startswith("image/"):
         raise ApiError("bad_response", "L'API n'a pas renvoyé une image pour cette page.")
     return response.content
+
+
+def search(
+    query: str,
+    company: str | None = None,
+    year: int | None = None,
+    doc_type: str | None = None,
+    k: int = 10,
+) -> list[Passage]:
+    """Les passages trouvés par la recherche hybride, sans LLM (GET /search)."""
+    params: dict[str, Any] = {"query": query, "k": k}
+    params.update(
+        {
+            key: value
+            for key, value in (("company", company), ("year", year), ("doc_type", doc_type))
+            if value
+        }
+    )
+    response = _request("GET", "/search", timeout=ASK_TIMEOUT, params=params)
+    return _parsed(response, lambda data: [Passage.from_json(item) for item in data])
+
+
+def compare(company: str, metric: str, year_a: int, year_b: int) -> Comparison:
+    """Une métrique sur deux exercices, et l'écart calculé par l'API (POST /compare)."""
+    payload = {"company": company, "metric": metric, "year_a": year_a, "year_b": year_b}
+    response = _request("POST", "/compare", timeout=ASK_TIMEOUT, json=payload)
+    return _parsed(response, Comparison.from_json)

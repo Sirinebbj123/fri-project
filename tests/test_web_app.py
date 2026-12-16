@@ -28,6 +28,7 @@ from api_client import (  # noqa: E402
     Document,
     Health,
     MetricValue,
+    Passage,
 )
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
@@ -85,6 +86,10 @@ COMPARISON = Answer(
         3.5,
     ),
 )
+PASSAGES = [
+    Passage("3M_2018_10K", "3M", 2018, "10-K", 56, "Net sales 32,765 31,657 30,109", 0.032),
+    Passage("3M_2018_10K", "3M", 2018, "10-K", 60, "Purchases of property " * 60, 0.021),
+]
 INDEX_MISSING = ApiError(
     "index",
     "L'index des rapports n'est pas encore construit.",
@@ -133,6 +138,10 @@ class FakeApi:
         self.asked: list[tuple] = []  # (question, société, année)
         self.doc_types: list = []  # le type de document demandé avec chaque question
         self.pages: list[tuple] = []  # (doc_name, page, chiffres surlignés)
+        self.passages = PASSAGES
+        self.searched: list[tuple] = []  # (requête, société, année, type, k)
+        self.comparison = COMPARISON.comparison
+        self.compared: list[tuple] = []  # (société, métrique, année a, année b)
 
     @staticmethod
     def _reply(value):
@@ -157,10 +166,22 @@ class FakeApi:
         monkeypatch.setattr(api_client, "ask", ask)
         monkeypatch.setattr(api_client, "page_image", page_image)
 
+        def search(query, company=None, year=None, doc_type=None, k=10):
+            self.searched.append((query, company, year, doc_type, k))
+            return self._reply(self.passages)
+
+        def compare(company, metric, year_a, year_b):
+            self.compared.append((company, metric, year_a, year_b))
+            return self._reply(self.comparison)
+
+        monkeypatch.setattr(api_client, "search", search)
+        monkeypatch.setattr(api_client, "compare", compare)
+
 
 @pytest.fixture
-def api(monkeypatch):
+def api(monkeypatch, tmp_path):
     monkeypatch.setenv("API_URL", "http://api.test")
+    monkeypatch.setenv("FRI_HISTORY_FILE", str(tmp_path / "history.pkl"))  # jamais data/
     st.cache_data.clear()
     st.cache_resource.clear()
     fake = FakeApi()
@@ -505,6 +526,86 @@ def test_new_question_clears_the_conversation_but_keeps_the_filters(api):
     assert len(at.text_input) == 1
 
 
+def test_a_conversation_appears_in_the_history_as_soon_as_it_is_answered(api):
+    at = start()
+    at.button(key="example_simple").click().run()
+    history = at.session_state["history"]
+    assert len(history) == 1
+    assert api.asked[-1][0].startswith(history[0].title.rstrip("…"))  # titre = 1re question
+    assert at.button(key="conversation_1").disabled  # la conversation ouverte
+
+
+def test_new_question_keeps_the_previous_conversation_in_the_history(api):
+    at = start()
+    at.button(key="example_simple").click().run()
+    first = list(at.session_state["messages"])
+    at.button(key="new_question").click().run()
+    assert at.session_state["messages"] == []
+    assert at.session_state["current_conversation"] is None
+    assert not at.button(key="conversation_1").disabled
+    at.button(key="conversation_1").click().run()
+    assert at.session_state["messages"] == first
+    assert at.session_state["current_conversation"] == 1
+    assert not at.exception
+
+
+def test_reopening_a_conversation_keeps_the_one_in_progress(api):
+    at = start()
+    at.button(key="example_simple").click().run()
+    at.button(key="new_question").click().run()
+    at.button(key="example_calcul").click().run()
+    assert len(at.session_state["history"]) == 2
+    at.button(key="conversation_1").click().run()
+    at.button(key="conversation_2").click().run()
+    assert api.asked[-1][0] == at.session_state["messages"][0].text
+    assert len(at.session_state["history"]) == 2  # rouvrir ne duplique rien
+
+
+def test_the_history_survives_a_page_reload(api):
+    at = start()
+    at.button(key="example_simple").click().run()
+    first = list(at.session_state["messages"])
+    reloaded = start()  # nouvelle session, comme après F5 ou un redémarrage
+    assert reloaded.session_state["messages"] == []
+    assert [c.title for c in reloaded.session_state["history"]] == [
+        c.title for c in at.session_state["history"]
+    ]
+    reloaded.button(key="conversation_1").click().run()
+    assert reloaded.session_state["messages"] == first
+    assert not reloaded.exception
+
+
+def test_a_conversation_can_be_deleted_and_stays_deleted_after_a_reload(api):
+    at = start()
+    at.button(key="example_simple").click().run()
+    at.button(key="new_question").click().run()
+    at.button(key="example_calcul").click().run()
+    assert len(at.session_state["history"]) == 2
+    at.button(key="delete_conversation_1").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert [c.id for c in at.session_state["history"]] == [2]
+    assert at.session_state["current_conversation"] == 2  # l'ouverte n'est pas touchée
+    assert keys(start(), "conversation_") == ["conversation_2"]  # le fichier est à jour
+
+
+def test_deleting_the_open_conversation_empties_the_page(api):
+    at = start()
+    at.button(key="example_simple").click().run()
+    at.button(key="delete_conversation_1").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["history"] == []
+    assert at.session_state["messages"] == []
+    assert at.session_state["current_conversation"] is None
+    at.button(key="new_question").click().run()  # ne la fait pas revenir
+    assert at.session_state["history"] == []
+
+
+def test_a_damaged_history_file_is_ignored(api, tmp_path):
+    (tmp_path / "history.pkl").write_bytes(b"pas un historique")
+    at = start()
+    assert at.session_state["history"] == []
+
+
 # --- Filtres ----------------------------------------------------------------------------------
 
 
@@ -722,3 +823,103 @@ def test_the_whole_app_shows_the_demo_mode_in_the_sidebar(api, monkeypatch):
     monkeypatch.setenv("FRI_DEMO", "1")
     at = start()
     assert any("<mark>démo (LLM simulé)</mark>" in block for block in html_blocks(at))
+
+
+# --- Comparer et Explorer ---------------------------------------------------------------------
+
+
+def _view_app(name):
+    """Une page seule (les pages de `st.navigation` sont des fonctions : AppTest ne sait pas y
+    aller par `switch_page`)."""
+    import importlib
+
+    import state
+    import ui
+
+    ui.inject_css()
+    state.init()
+    importlib.import_module(f"views.{name}").render()
+
+
+def open_page(_, name):
+    at = AppTest.from_function(_view_app, args=(name,), default_timeout=30)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def test_compare_offers_the_fiscal_years_of_the_company(api):
+    at = open_page(start(), "comparer")
+    assert at.selectbox(key="compare_company").options == ["3M", "AMD"]
+    # 10-K 2018 et 2022 : on lit aussi 2017 et 2021 (exercice précédent du rapport annuel)
+    assert at.selectbox(key="compare_a_3M").options == ["2017", "2018", "2021", "2022"]
+
+
+def test_compare_shows_both_values_and_the_page_of_the_second(api):
+    at = open_page(start(), "comparer")
+    at.selectbox(key="compare_a_3M").set_value(2017)
+    at.selectbox(key="compare_b_3M").set_value(2018)
+    next(b for b in at.button if b.label == "Comparer").click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert api.compared == [("3M", "total revenue", 2017, 2018)]
+    assert [m.value for m in at.metric] == [f"31{NBSP}657{NBSP}M$", f"32{NBSP}765{NBSP}M$"]
+    assert api.pages[-1] == ("3M_2018_10K", 42, ["32,765"])
+    at.button(key="compare_cite_2017").click()
+    at.run()
+    assert api.pages[-1] == ("3M_2017_10K", 40, ["31,657"])
+
+
+def test_compare_refuses_the_same_year_without_calling_the_api(api):
+    at = open_page(start(), "comparer")
+    at.selectbox(key="compare_a_3M").set_value(2018)
+    at.selectbox(key="compare_b_3M").set_value(2018)
+    next(b for b in at.button if b.label == "Comparer").click()
+    at.run()
+    assert api.compared == []
+    assert "deux années différentes" in at.warning[0].value
+
+
+def test_compare_shows_an_error_from_the_api(api):
+    api.comparison = ApiError("not_found", "« total revenue » introuvable pour AMD 2021.")
+    at = open_page(start(), "comparer")
+    at.selectbox(key="compare_company").set_value("AMD")
+    at.run()
+    # AMD n'a qu'un 10-K 2022 : 2021 et 2022 sont comparables
+    next(b for b in at.button if b.label == "Comparer").click()
+    at.run()
+    assert not at.exception
+    assert any("introuvable" in e.value for e in at.error)
+
+
+def test_explore_lists_the_passages_and_opens_a_page(api):
+    at = open_page(start(), "explorer")
+    at.text_input[0].set_value("net sales")
+    next(b for b in at.button if b.label == "Chercher").click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert api.searched == [("net sales", None, None, None, 10)]
+    assert keys(at, "explore_page_") == ["explore_page_0", "explore_page_1"]
+    assert len(at.expander) == 1  # le passage long est replié
+    at.button(key="explore_page_0").click()
+    at.run()
+    assert api.pages[-1] == ("3M_2018_10K", 56, [])
+
+
+def test_explore_uses_the_filters(api):
+    at = open_page(start(), "explorer")
+    at.selectbox(key="w_company").set_value("3M")
+    at.run()
+    at.text_input[0].set_value("capex")
+    next(b for b in at.button if b.label == "Chercher").click()
+    at.run()
+    assert api.searched[-1][:2] == ("capex", "3M")
+
+
+def test_explore_says_when_nothing_is_found(api):
+    api.passages = []
+    at = open_page(start(), "explorer")
+    at.text_input[0].set_value("zzz")
+    next(b for b in at.button if b.label == "Chercher").click()
+    at.run()
+    assert "Aucun passage" in at.info[0].value

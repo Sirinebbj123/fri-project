@@ -46,6 +46,11 @@ class Settings:
             os.getenv("USE_RERANKER", "0").strip().lower() in {"1", "true", "yes", "oui"}
         )
     )
+    query_rewrite: bool = field(
+        default_factory=lambda: (
+            os.getenv("QUERY_REWRITE", "1").strip().lower() in {"1", "true", "yes", "oui"}
+        )
+    )
     reranker_model: str = field(
         default_factory=lambda: os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-base")
     )

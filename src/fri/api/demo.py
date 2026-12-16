@@ -44,7 +44,7 @@ from langchain_core.messages import AIMessage
 
 from fri import config
 from fri.agent.graph import build_graph, find_years
-from fri.agent.metrics import PER_SHARE, USD_MILLIONS
+from fri.agent.metrics import PER_SHARE, USD_MILLIONS, LLMMetricExtractor
 from fri.api import main, pdf_pages
 from fri.ingestion.indexer import INDEX_VERSION, MANIFEST
 from fri.ingestion.metadata import company_key, parse_doc_info
@@ -856,7 +856,9 @@ def install(root: str | Path, delay: float = 0.0) -> Path:
     root = write_corpus(root)
     config.settings = config.Settings(data_dir=root, index_dir=root / "index")
     tools.set_retriever(demo_retriever())
-    main.set_graph(build_graph(llm=DemoChatModel(delay)))
+    # Le modèle simulé ne sait pas traduire : les passages de démo suffisent sans réécriture.
+    main.set_graph(build_graph(llm=DemoChatModel(delay), rewrite=False))
+    main.set_metric_extractor(LLMMetricExtractor(DemoChatModel(delay)))  # vue Comparer
     return root
 
 

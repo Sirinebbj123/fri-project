@@ -7,7 +7,11 @@ recalés sur ce dictionnaire à chaque exécution (voir `ui.render_filters`).
 
 from __future__ import annotations
 
+import logging
+import os
+import pickle
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import streamlit as st
 from api_client import Answer, ApiError
@@ -18,6 +22,15 @@ MESSAGES = "messages"
 PENDING = "pending"
 SELECTED = "selected"
 PAGES = "pages"
+HISTORY = "history"
+CURRENT = "current_conversation"
+
+logger = logging.getLogger("fri.web")
+
+# L'historique est enregistré ici pour survivre à l'actualisation de la page et au redémarrage.
+# data/ est ignoré par Git : l'historique reste sur le PC de chacun.
+HISTORY_ENV = "FRI_HISTORY_FILE"
+DEFAULT_HISTORY_FILE = Path(__file__).resolve().parents[1] / "data" / "history.pkl"
 
 EMPTY_FILTERS = {"company": None, "year": None, "doc_type": None}
 
@@ -54,6 +67,9 @@ def init() -> None:
     st.session_state.setdefault(MESSAGES, [])
     st.session_state.setdefault(PENDING, None)
     st.session_state.setdefault(SELECTED, None)
+    if HISTORY not in st.session_state:
+        st.session_state[HISTORY] = _load_history()
+    st.session_state.setdefault(CURRENT, None)
 
 
 def filters() -> dict:
@@ -132,10 +148,12 @@ def add_answer(answer: Answer) -> None:
     messages().append(ChatMessage("assistant", answer=answer, figures=_figures(answer)))
     if answer.citations:
         select_citation(len(messages()) - 1, 0)
+    save_conversation()
 
 
 def add_error(error: ApiError) -> None:
     messages().append(ChatMessage("assistant", error=error))
+    save_conversation()
 
 
 def select_citation(message_index: int, citation_index: int) -> None:
@@ -157,8 +175,112 @@ def last_question() -> ChatMessage | None:
     return next((m for m in reversed(messages()) if m.role == "user"), None)
 
 
+@dataclass
+class Conversation:
+    """Une conversation passée, listée dans la barre latérale."""
+
+    id: int
+    title: str  # la première question posée
+    messages: list[ChatMessage]
+
+
+def history_file() -> Path:
+    return Path(os.environ.get(HISTORY_ENV) or DEFAULT_HISTORY_FILE)
+
+
+def _load_history() -> list[Conversation]:
+    """Lit l'historique enregistré ; un fichier absent ou illisible donne un historique vide."""
+    path = history_file()
+    if not path.exists():
+        return []
+    try:
+        with path.open("rb") as f:
+            saved = pickle.load(f)
+        return [c for c in saved if isinstance(c, Conversation)]
+    except Exception:  # fichier abîmé ou écrit par une ancienne version de l'interface
+        logger.warning("Historique illisible, ignoré : %s", path, exc_info=True)
+        return []
+
+
+def _write_history() -> None:
+    """Enregistre l'historique. Les messages d'erreur ne sont pas gardés : ils ne servent
+    qu'au moment où ils arrivent (« Réessayer »)."""
+    path = history_file()
+    kept = [
+        Conversation(c.id, c.title, [m for m in c.messages if m.error is None])
+        for c in st.session_state[HISTORY]
+    ]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("wb") as f:
+            pickle.dump(kept, f)
+        tmp.replace(path)  # jamais un fichier à moitié écrit
+    except Exception:  # disque plein, droits... : l'historique reste au moins dans la session
+        logger.warning("Impossible d'enregistrer l'historique : %s", path, exc_info=True)
+
+
+def history() -> list[Conversation]:
+    """Les conversations gardées, la plus récente en premier."""
+    return list(reversed(st.session_state[HISTORY]))
+
+
+def current_conversation() -> int | None:
+    return st.session_state[CURRENT]
+
+
+def _title(question: str, size: int = 40) -> str:
+    question = " ".join(question.split())
+    return question if len(question) <= size else question[: size - 1].rstrip() + "…"
+
+
+def save_conversation() -> None:
+    """Range la conversation en cours dans l'historique (ou la met à jour si elle y est déjà)."""
+    questions = asked_questions()
+    if not questions:
+        return
+    saved: list[Conversation] = st.session_state[HISTORY]
+    current = current_conversation()
+    for conversation in saved:
+        if conversation.id == current:
+            conversation.messages = list(messages())
+            _write_history()
+            return
+    new_id = max((c.id for c in saved), default=0) + 1
+    saved.append(Conversation(new_id, _title(questions[0]), list(messages())))
+    st.session_state[CURRENT] = new_id
+    _write_history()
+
+
+def open_conversation(conversation_id: int) -> None:
+    """Rouvre une conversation de l'historique ; celle en cours y est rangée d'abord."""
+    save_conversation()
+    for conversation in st.session_state[HISTORY]:
+        if conversation.id == conversation_id:
+            st.session_state[MESSAGES] = list(conversation.messages)
+            st.session_state[PENDING] = None
+            st.session_state[SELECTED] = None
+            st.session_state[CURRENT] = conversation_id
+            return
+
+
+def delete_conversation(conversation_id: int) -> None:
+    """Supprime une conversation de l'historique (et du fichier). Si c'est celle qui est
+    ouverte, la page repart vide, sans la réenregistrer."""
+    saved: list[Conversation] = st.session_state[HISTORY]
+    st.session_state[HISTORY] = [c for c in saved if c.id != conversation_id]
+    if current_conversation() == conversation_id:
+        st.session_state[MESSAGES] = []
+        st.session_state[PENDING] = None
+        st.session_state[SELECTED] = None
+        st.session_state[CURRENT] = None
+    _write_history()
+
+
 def reset_conversation() -> None:
-    """« Nouvelle question » : on efface l'historique, pas les filtres."""
+    """« Nouvelle question » : la conversation va dans l'historique, les filtres restent."""
+    save_conversation()
     st.session_state[MESSAGES] = []
     st.session_state[PENDING] = None
     st.session_state[SELECTED] = None
+    st.session_state[CURRENT] = None
