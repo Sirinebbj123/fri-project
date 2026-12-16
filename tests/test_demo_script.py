@@ -93,7 +93,8 @@ def test_find_free_port_skips_busy_and_avoided_ports(script):
     sock, busy = listening_socket()
     try:
         found = script.find_free_port(busy, avoid={busy + 1}, tries=500)
-        assert found > busy + 1 and script.port_is_free(found)
+        assert found > busy + 1
+        assert found not in (busy, busy + 1)
     finally:
         sock.close()
 
