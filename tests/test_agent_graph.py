@@ -88,3 +88,99 @@ def test_keep_valid_citations_is_case_insensitive():
     results = tools.search_filings("net revenue", company="AMD")
     kept = keep_valid_citations([Citation(company="amd", year=2022, page=51)], results)
     assert kept and kept[0].company == "AMD"
+
+
+# --- Réécriture de la question (rapports en anglais) ----------------------------------------
+
+
+class SpyLLM(FakeListChatModel):
+    """Garde chaque liste de messages envoyée au modèle."""
+
+    seen: list = []
+
+    def invoke(self, messages, *args, **kwargs):
+        self.seen.append(messages)
+        return super().invoke(messages, *args, **kwargs)
+
+
+def spy(*replies: str) -> SpyLLM:
+    return SpyLLM(responses=list(replies), seen=[])
+
+
+def test_a_french_question_is_searched_in_english(monkeypatch):
+    queries = []
+    real_search = tools.search_filings
+
+    def search(query, **kwargs):
+        queries.append(query)
+        return real_search(query, **kwargs)
+
+    monkeypatch.setattr(tools, "search_filings", search)
+    llm = spy("3M capital expenditure 2018", "1 577 M$ [3M, 2018, p. 42]")
+    answer = ask("Quelles sont les dépenses d'investissement de 3M en 2018 ?", llm=llm)
+    assert queries == ["3M capital expenditure 2018"]
+    assert "Question : Quelles sont les dépenses" in llm.seen[-1][-1].content  # réponse en français
+    assert answer.question.startswith("Quelles sont")
+
+
+def test_an_english_question_is_not_rewritten():
+    llm = spy("32 765 M$ [3M, 2018, p. 42]")
+    state = build_graph(llm=llm).invoke({"question": "What was 3M total revenue in 2018?"})
+    assert len(llm.seen) == 1  # un seul appel : la réponse
+    assert state["search_query"] == "What was 3M total revenue in 2018?"
+
+
+def test_rewrite_can_be_turned_off():
+    llm = spy("ok")
+    state = build_graph(llm=llm, rewrite=False).invoke({"question": "Quel est le CA de 3M ?"})
+    assert len(llm.seen) == 1
+    assert state["search_query"] == "Quel est le CA de 3M ?"
+
+
+def test_a_failed_rewrite_falls_back_to_the_question():
+    class BrokenRewrite(FakeListChatModel):
+        calls: int = 0
+
+        def invoke(self, messages, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("quota dépassé")
+            return super().invoke(messages, *args, **kwargs)
+
+    state = build_graph(llm=BrokenRewrite(responses=["ok"])).invoke(
+        {"question": "Quel est le chiffre d'affaires de 3M ?"}
+    )
+    assert state["search_query"] == "Quel est le chiffre d'affaires de 3M ?"
+    assert state["answer"].answer == "ok"
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("3M capital expenditure 2018", "3M capital expenditure 2018"),
+        ('"3M capital expenditure 2018"', "3M capital expenditure 2018"),
+        ("Query: 3M net income FY2019\nexplication…", "3M net income FY2019"),
+        ("\n\n  « Adobe operating income »  ", "Adobe operating income"),
+        ("", None),
+        ("x" * 400, None),
+    ],
+)
+def test_clean_query(reply, expected):
+    from fri.agent.graph import clean_query
+
+    assert clean_query(reply) == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "french"),
+    [
+        ("Quelles sont les dépenses d'investissement de 3M en 2018 ?", True),
+        ("Quel est le CA de 3M ?", True),
+        ("What is the FY2018 capital expenditure amount for 3M?", False),
+        ("3M total revenue 2018", False),
+    ],
+)
+def test_is_french(question, french):
+    from fri.agent.graph import is_french
+
+    assert is_french(question) is french

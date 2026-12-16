@@ -39,3 +39,5 @@ Thumbs.db
 # Web (si Next.js)
 node_modules/
 .next/
+.tmp/
+.tmp/

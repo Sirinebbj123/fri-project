@@ -1,11 +1,15 @@
 """Graphe LangGraph de l'agent.
 
-    router ──> simple | calcul ──> retrieve ──> answer
-           └─> comparaison ──> compare ──(échec)──> retrieve ──> answer
+    router ──> simple | calcul ──> rewrite ──> retrieve ──> answer
+           └─> comparaison ──> compare ──(échec)──> rewrite ──> retrieve ──> answer
 
 - `router` classe la question (règles simples, sans appel au LLM).
 - `retrieve` + `answer` : RAG classique, réponse citée [Société, Année, p. X] ;
   pour un calcul, le LLM doit montrer les valeurs utilisées et le calcul.
+- `rewrite` : les rapports sont en anglais. Une question en français est traduite par le LLM
+  en requête anglaise (« dépenses d'investissement » -> "capital expenditure") avant la
+  recherche : sinon BM25 ne trouve aucun mot commun et les embeddings anglais la comprennent
+  mal. La réponse, elle, reste en français. Une question déjà en anglais passe sans appel au LLM.
 - `compare` : le LLM lit la société et la métrique dans la question, les années sont
   lues par regex (« 2021 », « FY2021 », « FY22 », « fiscal 2021 »), puis l'outil
   `compare_years` calcule l'écart. Si ça échoue (année manquante, valeur introuvable),
@@ -27,6 +31,7 @@ from fri.agent.prompts import (
     CALC_INSTRUCTIONS,
     COMPARE_PARAMS_PROMPT,
     NO_RESULT_ANSWER,
+    REWRITE_PROMPT,
     SYSTEM_PROMPT,
 )
 from fri.config import settings
@@ -55,6 +60,30 @@ _CALC_WORDS = re.compile(
     r"per share|par action|rate|taux)\b)",
     re.I,
 )
+
+
+# Mots outils français : leur présence suffit à dire que la question n'est pas en anglais.
+_FRENCH_RE = re.compile(
+    r"[éèêàùçôîâœ]|\b(quel(le)?s?|combien|comment|est|sont|les|des|du|une|pour|avec|dans|"
+    r"entre|chiffre|affaires|résultat|dépenses?|année|exercice|bénéfice)\b",
+    re.I,
+)
+MAX_QUERY_CHARS = 300
+
+
+def is_french(text: str) -> bool:
+    """Vrai si la question semble en français (accents ou mots outils français)."""
+    return bool(_FRENCH_RE.search(text))
+
+
+def clean_query(reply: str) -> str | None:
+    """Première ligne non vide de la réponse du LLM, sans guillemets ; None si inutilisable."""
+    for line in reply.splitlines():
+        line = line.strip().strip("\"'«»“” ")
+        line = re.sub(r"^(query|requête)\s*:\s*", "", line, flags=re.I)
+        if line:
+            return line if len(line) <= MAX_QUERY_CHARS else None
+    return None
 
 
 def find_years(text: str) -> list[int]:
@@ -115,14 +144,19 @@ class AgentState(TypedDict, total=False):
     company: str | None
     year: int | None
     route: str  # simple | calcul | comparaison
+    search_query: str  # la question traduite pour la recherche (rewrite)
     results: list[SearchResult]
     comparison: YearComparison
     answer: Answer
 
 
-def build_graph(llm: Any | None = None, k: int | None = None):
-    """Construit et compile le graphe. `llm` : modèle de chat LangChain (sinon celui du .env)."""
+def build_graph(llm: Any | None = None, k: int | None = None, rewrite: bool | None = None):
+    """Construit et compile le graphe. `llm` : modèle de chat LangChain (sinon celui du .env).
+
+    `rewrite` : traduire les questions en français avant la recherche (défaut : QUERY_REWRITE).
+    """
     k = k or settings.top_k
+    rewrite = settings.query_rewrite if rewrite is None else rewrite
     model_holder: dict[str, Any] = {"llm": llm}
 
     def model():
@@ -163,11 +197,23 @@ def build_graph(llm: Any | None = None, k: int | None = None):
         return {"comparison": comp, "answer": answer}
 
     def after_compare(state: AgentState) -> str:
-        return END if state.get("answer") else "retrieve"
+        return END if state.get("answer") else "rewrite"
+
+    def rewrite_query(state: AgentState) -> dict:
+        question = state["question"]
+        if not rewrite or not is_french(question):
+            return {"search_query": question}
+        try:
+            reply = model().invoke([HumanMessage(REWRITE_PROMPT.format(question=question))])
+            query = clean_query(message_text(reply))
+        except Exception:  # la traduction n'est qu'une aide : sans elle, on cherche quand même
+            query = None
+        return {"search_query": query or question}
 
     def retrieve(state: AgentState) -> dict:
+        query = state.get("search_query") or state["question"]
         results = tools.search_filings(
-            state["question"], company=state.get("company"), year=state.get("year"), k=k
+            query, company=state.get("company"), year=state.get("year"), k=k
         )
         return {"results": results}
 
@@ -186,15 +232,17 @@ def build_graph(llm: Any | None = None, k: int | None = None):
     graph = StateGraph(AgentState)
     graph.add_node("router", router)
     graph.add_node("compare", compare)
+    graph.add_node("rewrite", rewrite_query)
     graph.add_node("retrieve", retrieve)
     graph.add_node("answer", answer)
     graph.add_edge(START, "router")
     graph.add_conditional_edges(
         "router",
-        lambda s: "compare" if s["route"] == "comparaison" else "retrieve",
-        ["compare", "retrieve"],
+        lambda s: "compare" if s["route"] == "comparaison" else "rewrite",
+        ["compare", "rewrite"],
     )
-    graph.add_conditional_edges("compare", after_compare, ["retrieve", END])
+    graph.add_conditional_edges("compare", after_compare, ["rewrite", END])
+    graph.add_edge("rewrite", "retrieve")
     graph.add_edge("retrieve", "answer")
     graph.add_edge("answer", END)
     return graph.compile()

@@ -1,0 +1,20 @@
+# Jamais dans une image : secrets, environnement local, données lourdes (montées en volume).
+.env
+.env.*
+!.env.example
+.venv
+venv
+.git
+.github
+data/*
+!data/download_financebench.py
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+notebooks
+tests
+evaluation/results
+finetuning/models
+*.pdf

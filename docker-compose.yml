@@ -1,0 +1,36 @@
+# Lance l'API et l'interface ensemble :
+#   docker compose up --build
+# Interface : http://localhost:8501   API : http://localhost:8000/health
+#
+# Les PDF, l'index et l'historique restent dans ./data sur votre PC (monté dans les conteneurs).
+# Les clés API viennent du fichier .env (jamais copié dans les images).
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - hf-cache:/app/.cache/huggingface  # modèle d'embeddings téléchargé une seule fois
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    environment:
+      API_URL: http://api:8000  # le nom du service, pas localhost
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data  # data/history.pkl : l'historique des conversations
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  hf-cache:

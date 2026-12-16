@@ -4,7 +4,10 @@
   société, année et type de document ;
 * `GET /health` : état de l'API et de l'index ;
 * `GET /companies` : sociétés indexées et leurs documents ;
-* `GET /page` : une page d'un rapport en PNG, avec un chiffre ou un texte surligné.
+* `GET /page` : une page d'un rapport en PNG, avec un chiffre ou un texte surligné ;
+* `GET /search` : les passages trouvés par la recherche hybride, sans LLM (vue Explorer) ;
+* `POST /compare` : une métrique d'une société sur deux exercices, écart calculé en Python
+  (vue Comparer).
 
 Usage : uvicorn fri.api.main:app --reload
 
@@ -30,7 +33,7 @@ from fri.api.catalog import Catalog, CompanyInfo, load_catalog
 from fri.ingestion.indexer import MANIFEST, read_manifest
 from fri.mcp_server import tools
 from fri.retrieval.filters import parse_doc_type
-from fri.schemas import Answer, DocType, YearComparison
+from fri.schemas import Answer, DocType, SearchResult, YearComparison
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +42,8 @@ MAX_COMPANY_CHARS = 100
 MAX_HIGHLIGHT_CHARS = 200
 MAX_HIGHLIGHTS = 10  # textes surlignés en même temps sur une page
 MIN_YEAR, MAX_YEAR = 1990, 2100
+MAX_METRIC_CHARS = 100
+MAX_SEARCH_RESULTS = 30
 PAGE_BROWSER_CACHE = "public, max-age=300"  # une page rendue ne change pas tant que le PDF reste
 
 app = FastAPI(
@@ -94,6 +99,45 @@ class AskResponse(Answer):
     )
 
 
+class Passage(BaseModel):
+    """Un passage trouvé par la recherche, avec de quoi le citer et ouvrir sa page."""
+
+    doc_name: str
+    company: str
+    year: int
+    doc_type: DocType
+    page: int
+    text: str
+    score: float
+
+    @classmethod
+    def from_result(cls, result: SearchResult) -> Passage:
+        meta = result.chunk.metadata
+        return cls(
+            doc_name=meta.doc_name,
+            company=meta.company,
+            year=meta.year,
+            doc_type=meta.doc_type,
+            page=meta.page,
+            text=result.chunk.text,
+            score=result.score,
+        )
+
+
+Year = Annotated[int, Field(ge=MIN_YEAR, le=MAX_YEAR)]
+
+
+class CompareRequest(BaseModel):
+    company: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_COMPANY_CHARS)
+    ] = Field(description="Société, ex. « 3M ».")
+    metric: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_METRIC_CHARS)
+    ] = Field(description="Métrique en anglais, comme dans les rapports, ex. « total revenue ».")
+    year_a: Year = Field(description="Année de référence.")
+    year_b: Year = Field(description="Année comparée : écart = valeur(year_b) - valeur(year_a).")
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"] = Field(
         description="« degraded » : l'API répond, mais /ask renverra 503 (index inutilisable)."
@@ -111,6 +155,7 @@ class ErrorResponse(BaseModel):
 
 _graph: Any | None = None
 _graph_lock = threading.Lock()
+_extractor: Any | None = None  # lit une valeur dans les passages (POST /compare)
 
 
 def _unavailable(detail: str) -> HTTPException:
@@ -174,6 +219,22 @@ def set_graph(graph: Any | None) -> None:
     """Remplace le graphe (tests) ; None = le reconstruire à la prochaine question."""
     global _graph
     _graph = graph
+
+
+def get_metric_extractor() -> Any:
+    """L'extracteur de valeurs de `POST /compare` : le LLM du .env, ou un 503 explicite."""
+    global _extractor
+    if _extractor is None:
+        from fri.agent.metrics import LLMMetricExtractor
+
+        _extractor = LLMMetricExtractor(_load_llm())
+    return _extractor
+
+
+def set_metric_extractor(extractor: Any | None) -> None:
+    """Remplace l'extracteur (tests, démo) ; None = le recréer avec le LLM du .env."""
+    global _extractor
+    _extractor = extractor
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -300,3 +361,72 @@ def page_image(
         ) from None
     headers = {"Cache-Control": PAGE_BROWSER_CACHE}
     return Response(content=png, media_type="image/png", headers=headers)
+
+
+@app.get(
+    "/search",
+    response_model=list[Passage],
+    responses={503: {"model": ErrorResponse, "description": "Index introuvable ou inutilisable."}},
+)
+def search(
+    query: Annotated[
+        str,
+        Query(min_length=1, max_length=MAX_QUESTION_CHARS, description="Termes à chercher."),
+    ],
+    company: Annotated[str | None, Query(max_length=MAX_COMPANY_CHARS)] = None,
+    year: Annotated[int | None, Query(ge=MIN_YEAR, le=MAX_YEAR)] = None,
+    doc_type: Annotated[str | None, Query(description="10-K, 10-Q... (vide = tous).")] = None,
+    k: Annotated[int, Query(ge=1, le=MAX_SEARCH_RESULTS)] = 10,
+) -> list[Passage]:
+    """Les passages les plus pertinents (BM25 + vecteurs, fusion RRF), sans appel au LLM."""
+    if not query.strip():
+        raise HTTPException(status_code=422, detail="Saisissez des termes à chercher.")
+    try:
+        wanted = parse_doc_type(doc_type) if doc_type and doc_type.strip() else None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _check_index()
+    try:
+        if wanted is not None:
+            doc_type_filter.install()
+        with doc_type_filter.only(wanted):
+            results = tools.search_filings(
+                query, company=(company or "").strip() or None, year=year, k=k
+            )
+    except Exception:
+        logger.exception("La recherche a échoué")
+        raise HTTPException(
+            status_code=500, detail="Erreur interne pendant la recherche (voir les logs de l'API)."
+        ) from None
+    return [Passage.from_result(r) for r in results]
+
+
+@app.post(
+    "/compare",
+    response_model=YearComparison,
+    responses={
+        404: {"model": ErrorResponse, "description": "Valeur introuvable dans les rapports."},
+        422: {"model": ErrorResponse, "description": "Requête invalide (années identiques...)."},
+        503: {"model": ErrorResponse, "description": "Index ou modèle de langage indisponible."},
+    },
+)
+def compare(req: CompareRequest) -> YearComparison:
+    """Compare une métrique sur deux exercices : le LLM lit les valeurs, Python fait l'écart."""
+    if req.year_a == req.year_b:
+        raise HTTPException(status_code=422, detail="Choisissez deux années différentes.")
+    _check_index()
+    extractor = get_metric_extractor()
+    try:
+        return tools.compare_years(
+            req.company, req.metric, req.year_a, req.year_b, extractor=extractor
+        )
+    except tools.MetricNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        logger.exception("La comparaison a échoué")
+        raise HTTPException(
+            status_code=500,
+            detail="Erreur interne pendant la comparaison (voir les logs de l'API).",
+        ) from None

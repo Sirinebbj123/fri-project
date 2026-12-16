@@ -51,6 +51,15 @@ Donne la société et la métrique financière que la question compare entre deu
 Réponds uniquement en JSON : {{"company": "<société ou null>", "metric": "<métrique>"}}
 Exemple : {{"company": "3M", "metric": "total revenue"}}"""
 
+REWRITE_PROMPT = """Les rapports financiers sont en anglais (10-K, 10-Q de sociétés américaines).
+Traduis la question ci-dessous en une requête de recherche en anglais, avec les termes exacts
+qu'un rapport emploierait (ex. « dépenses d'investissement » -> "capital expenditure",
+« chiffre d'affaires » -> "total revenue / net sales", « résultat net » -> "net income").
+Garde la société et les années. Réponds uniquement par la requête, sur une ligne, sans guillemets.
+
+Question : {question}
+Requête :"""
+
 ROUTER_PROMPT = """Classe la question dans une des catégories : simple, calcul, comparaison.
 Question : {question}
 Catégorie :"""
